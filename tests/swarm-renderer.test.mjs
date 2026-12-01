@@ -178,7 +178,7 @@ test('Swarm translation rejects an unrelated page before observing or changing c
 
 test('Swarm UI projection follows native updates, protects data, refreshes and restores cleanly', async () => {
   const f = fixture(), api = f.install(dictionary);
-  assert.equal(api.version, '0.3.34');
+  assert.equal(api.version, '0.3.48');
   assert.equal(f.document.title, '协作群');
   assert.equal(f.elements.tab.textContent, '留言板');
   assert.equal(f.elements.tab.getAttribute('data-tab'), 'feed');
@@ -451,4 +451,36 @@ test('current Hive wait groups and live tooltips keep member names, notes and th
   assert.equal(group.textContent,'Stuck');
   api.uninstall();
   assert.equal(activity.getAttribute('title'),'Latest action: Waiting for posts\nOriginal note');
+});
+
+test('Swarm history keeps loading, retry, search and missing-post feedback in Chinese', async () => {
+  const f = fixture();
+  const heading = new Element('div',{class:'feed-empty-title'},['Searching earlier posts…']);
+  const detail = new Element('div',{},['Loading 1 earlier post.']);
+  const retry = new Element('button',{'data-load-earlier':''},['Retry loading earlier posts']);
+  const banner = new Element('button',{'data-load-earlier':''},['Loading earlier posts… (21 older)']);
+  const authored = new Element('div',{class:'msg-body'},['Searching earlier posts…']);
+  f.document.getElementById('feed').append(new Element('div',{class:'feed-empty'},[heading,detail,retry]),banner,authored);
+  f.elements.toast.textContent = 'Could not load earlier posts';
+
+  const dict = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json',import.meta.url),'utf8'));
+  const api = f.install(dict);
+  assert.deepEqual([heading,detail,retry,banner,authored,f.elements.toast].map(el => el.textContent),[
+    '正在搜索更早的留言…','正在加载 1 条较早留言。','重试加载更早的留言','正在加载更早的留言…（还有 21 条）',
+    'Searching earlier posts…','无法加载更早的留言'
+  ]);
+
+  heading.textContent = 'No loaded posts match';
+  detail.textContent = '21 earlier posts could not be loaded.';
+  banner.textContent = 'Retry loading 21 earlier posts';
+  f.elements.toast.textContent = 'Post #744 was not found';
+  await f.mutate([]);
+  assert.deepEqual([heading,detail,banner,f.elements.toast].map(el => el.textContent),[
+    '已加载的留言中没有匹配项','有 21 条较早留言未能加载。','重试加载 21 条较早留言','未找到留言 #744'
+  ]);
+  banner.textContent = 'Show 1 earlier post (21 older)';
+  await f.mutate([]);
+  assert.equal(banner.textContent,'加载前 1 条留言（共 21 条较早留言）');
+  api.uninstall();
+  assert.equal(banner.textContent,'Show 1 earlier post (21 older)');
 });

@@ -16,7 +16,7 @@ import { prepareCachedCliCopy } from './cli-copy-cache.mjs';
 import { verifyLocalizedCliScreen } from './cli-screen-check.mjs';
 import { scheduleOfficialCliUpdate } from './cli-update.mjs';
 import { localizeCliNativeHelp, nativeCliHelpArgs } from './cli-native-help.mjs';
-import { cliOutputCommand, runCliOutputCommand } from './cli-command-output.mjs';
+import { cliOutputCommand, commandLineTranslator, runCliOutputCommand } from './cli-command-output.mjs';
 import { helperStateRoot, withCliHud } from './cli-hud.mjs';
 import { CONTEXT_OVERRIDES_ENABLED } from './context-policy.mjs';
 
@@ -24,7 +24,7 @@ const exec = promisify(execFile);
 const runtimeDir = dirname(fileURLToPath(import.meta.url));
 export const defaultCliStateDir = join(helperStateRoot(), 'cli');
 const dictionaryPath = join(runtimeDir, 'translations.json');
-const valueFlags = new Set(['--add-dir', '--agent', '--conversation', '--effort', '--input-format', '--json-schema',
+const valueFlags = new Set(['--add-dir', '--agent', '--conversation', '--resume', '-r', '--effort', '--input-format', '--json-schema',
   '--log-file', '--mode', '--model', '--output-format', '--print', '--prompt', '-p', '--print-timeout', '--project',
   '--prompt-interactive', '-i', '--settings']);
 
@@ -292,8 +292,10 @@ export async function main(argv = process.argv.slice(2), { stateDir = defaultCli
       if (typeof error.code !== 'number') throw error;
       return error;
     });
+    const command = cliOutputCommand(nativeHelp, valueFlags);
+    const translate = command && commandLineTranslator(command.command, command.action, dictionary);
     process.stdout.write(localizeCliNativeHelp((result.stdout ?? '').replaceAll('\r\n', '\n'), dictionary));
-    process.stderr.write(localizeCliNativeHelp((result.stderr ?? '').replaceAll('\r\n', '\n'), dictionary));
+    process.stderr.write(localizeCliNativeHelp((result.stderr ?? '').replaceAll('\r\n', '\n'), dictionary, translate));
     return result.code ?? 0;
   }
   const outputCommand = !parsed.version && cliOutputCommand(parsed.args, valueFlags);

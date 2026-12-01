@@ -1,4 +1,4 @@
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 
 const render = 'google3/third_party/jetski/cli/render/render.';
@@ -26,12 +26,16 @@ export const subagentRunStatusProfiles = [
   {name:render + 'SubagentRenderInfo.RenderRow', literals:[[0x210,0x218,0,1,'Blocked · ']], verifiedCalls:[[0x21c,width]]},
   {name:renderInfo, formats:['Agent(%s)']},
   {name:renderInfo, literals:[[0x374,0x370,6,7,'Tool'], [0x3c4,0x3c0,6,7,'Tool']]},
-  {name:renderInfo, literals:[[0x3f8,0x3f4,5,3,'1 step'], [0x424,0x42c,0,1,'%d steps',0x43c]]},
+  {name:renderInfo, resolve:relocateStatusLiteralLayouts, layouts:[3,4].map(len => ({
+    literals:[[0,-4,5,len,'1 step'], [0x2c,0x34,0,1,'%d steps',0x44]],
+  }))},
   {name:renderInfo, literals:[
     [0x480,0x478,9,8,'Processing...'], [0x4bc,0x4b8,9,8,'Done'],
     [0x4f8,0x500,1,2,'Error: '], [0x554,0x550,9,8,'Killed'],
-    [0x610,0x618,4,5,'Blocked'],
   ], verifiedCalls:[[0x504,'runtime.concatstring2']]},
+  {name:renderInfo, resolve:relocateStatusLiteralLayouts, layouts:[4,3].map(reg => ({
+    literals:[[0,8,reg,reg + 1,'Blocked']],
+  }))},
   {name:renderInfo, formats:[' · worked %s']},
   {name:render + 'formatSubagentName', literals:[[0xac,0xb4,0,1,'Subagent']]},
   {name:render + 'invokeSubagentName', literals:[[0x60,0x68,0,1,'Subagent'], [0x78,0x80,0,1,'Subagent']]},

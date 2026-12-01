@@ -77,7 +77,6 @@ const alertProfiles = [
     [cli+"entrypoints/entrypoints.launchCLI", "Project Not Found", 3, 4, 8, 92, manager+"addAlert"],
     [cli+"entrypoints/entrypoints.maybeLegacyDaemonCleanupWarning", "Deprecated Remote-Control Service Removed", 1, 2, -20, 8, manager+"addAlertAtEnd"],
     [cli+"entrypoints/entrypoints.maybeLegacyDaemonCleanupWarning", "Deprecated Remote-Control Service Removed", 7, 2, 8, 52, manager+"addAlert"],
-    [manager+"SwitchToConversation", "The project associated with this conversation is no longer valid.\nUse /fork to continue in a new project.", 3, 4, 8, 16, manager+"addAlertAtEnd"],
     [cli+"entrypoints/entrypoints.launchCLI.func10", "Invalid Project", 1, 2, 8, 28, manager+"addAlertAtEnd"],
     [cli+"entrypoints/entrypoints.launchCLI.func10", "The project associated with this conversation is no longer valid.\nUse /fork to continue in a new project.", 3, 4, 8, 16, manager+"addAlertAtEnd"],
     [manager+"acquireConversationPresence", "Conversation already open", 1, 2, 8, 28, manager+"addAlertAtEnd"],
@@ -86,7 +85,6 @@ const alertProfiles = [
     noticeLiteral(name, text, pointer, length, displacement, undefined, [offset, callee])),
   ...[
     [manager+'AddWarning', 7, 8, 8, 52, manager+'addAlert'],
-    [manager+'SwitchToConversation', 1, 2, 8, 28, manager+'addAlertAtEnd'],
     [manager+'WarnUnsandboxedPermissions', 1, 2, 8, 24, manager+'addAlertAtEnd'],
     [manager+'applySavedModel', 4, 2, 8, 64, manager+'addAlert'],
     [manager+'applySavedModel', 5, 2, 8, 64, manager+'addAlert'],
@@ -116,6 +114,14 @@ const alertProfiles = [
 
 export const cliNoticeLiteralProfiles = [
   ...alertProfiles,
+  // The public method delegates to switchToConversation in 1.5.14.
+  {name:manager + 'SwitchToConversation', optional:true,
+    literals:[[0,8,1,2,'Warning'],[12,20,3,4,'The project associated with this conversation is no longer valid.\nUse /fork to continue in a new project.']],
+    verifiedCalls:[[28,manager + 'addAlertAtEnd']],
+    resolve(buffer, metadata, profile) {
+      const name = manager + 'switchToConversation';
+      return relocateStatusLiteralGroup(buffer, metadata, metadata.functions.has(name) ? {...profile,name} : profile);
+    }},
   ...[
     [model+'cloudPluginDisconnectedMsg.notice', ['Disconnected %s', 'Disconnected %s from %s']],
     [model+'connectedNotice', ['Connected %s as %s', 'Connected %s']],
@@ -141,7 +147,7 @@ export const cliNoticeLiteralProfiles = [
 
 function uniqueFunction(metadata, name) {
   const fn = metadata.functions.get(name);
-  if (!fn || metadata.ambiguousFunctions?.has(name)) throw new CliCompatibilityError('CLI 系统公告显示入口未找到');
+  if (!fn || metadata.ambiguousFunctions?.has(name)) throw new CliCompatibilityError(`CLI 显示入口未找到：${name}`);
   return fn;
 }
 
@@ -156,24 +162,35 @@ const globalAddress = register => [
 ];
 const call = target => (word, rva) => branchTarget(word, rva) === target.rva;
 
-function findDisplaySite(buffer, fn, pattern, fieldLoad) {
+function findDisplaySite(buffer, fn, pattern, word, {pointerRegister = 6, lengthRegister = 7, replayFirst = true} = {}) {
   let site;
   const contextSize = pattern.length * 4;
   for (let offset = 0; offset + contextSize <= fn.size; offset += 4) {
     const contextFileOffset = fn.fileOffset + offset;
     const matches = pattern.every((expected, i) => {
-      const word = buffer.readUInt32LE(contextFileOffset + i * 4);
-      return typeof expected === 'number' ? word === expected : expected(word, fn.rva + offset + i * 4);
+      const instruction = buffer.readUInt32LE(contextFileOffset + i * 4);
+      return typeof expected === 'number' ? instruction === expected : expected(instruction, fn.rva + offset + i * 4);
     });
     if (!matches) continue;
-    if (site) throw new CliCompatibilityError('CLI 系统公告显示入口不唯一');
-    const relativeOffset = offset + pattern.indexOf(fieldLoad) * 4;
+    if (site) throw new CliCompatibilityError(`CLI 显示入口不唯一：${fn.name}`);
+    const relativeOffset = offset + pattern.indexOf(word) * 4;
     site = { rva:fn.rva + relativeOffset, fileOffset:fn.fileOffset + relativeOffset,
-      word:fieldLoad, pointerRegister:6, lengthRegister:7, replayFirst:true, contextFileOffset,
+      word, pointerRegister, lengthRegister, replayFirst, contextFileOffset,
       originalContext:Buffer.from(buffer.subarray(contextFileOffset, contextFileOffset + contextSize)) };
   }
-  if (!site) throw new CliCompatibilityError('CLI 系统公告标题或正文显示布局已变化');
+  if (!site) throw new CliCompatibilityError(`CLI 显示布局已变化：${fn.name}`);
   return site;
+}
+
+function contentEntries(dictionary, prefix) {
+  const strings = dictionary?.strings ?? dictionary;
+  if (!strings || typeof strings !== 'object') throw new TypeError('CLI UI translations must be an object');
+  return Object.entries(strings).filter(([key, value]) => key.startsWith(prefix) &&
+    key.length > prefix.length && typeof value === 'string' && value.length > 0)
+    .map(([key, translated]) => {
+      const original = key.slice(prefix.length);
+      return {original, translated, sourceLength:Buffer.byteLength(original)};
+    });
 }
 
 /** NUX title/body are system UI fields; their source object and ID stay intact. */
@@ -184,7 +201,8 @@ export function collectCliNoticeDisplayStrings(buffer, dictionary, metadata = in
   // Follow ConversationModel -> Store.nux -> current NUX -> Title in x6/x7,
   // through its nil/default branches to the first style call. x9..x17 are free.
   const title = findDisplaySite(buffer, fn, [
-    frameBase, frame(0xf9400365), 0xf94000a5, 0xf94000a5, 0x910820bb,
+    frameBase, frame(0xf9400365), 0xf94000a5, 0xf94000a5,
+    word => masked(word, 0xffc003ff, 0x910000bb), // add x27, x5, #Store.nux
     0xa9401b65, 0xb5000066, 0xaa1f03e5, 0x14000002, 0xf94000a5, 0xb4000065,
     titleLoad, 0x14000003, 0xaa1f03e7, 0xaa1f03e6, frameBase, frame(0xf9000365),
     0xb50000a7, 0xaa1f03e0, 0xaa1f03e4, 0xaa1f03e1, 0x14000047, frameBase,
@@ -203,13 +221,26 @@ export function collectCliNoticeDisplayStrings(buffer, dictionary, metadata = in
     frameBase, frame(0xf9000366), frameBase, frame(0xf9000367),
     0xaa0003e2, 0xb24003e3, 0xaa0403e0, ...globalAddress(4), call(growSlice),
   ], bodyLoad);
-  const strings = dictionary?.strings ?? dictionary;
-  if (!strings || typeof strings !== 'object') throw new TypeError('CLI notice translations must be an object');
-  const entries = Object.entries(strings).filter(([key, value]) => key.startsWith(noticePrefix) &&
-    key.length > noticePrefix.length && typeof value === 'string' && value.length > 0)
-    .map(([key, translated]) => ({ original:key.slice(noticePrefix.length), translated,
-      sourceLength:Buffer.byteLength(key.slice(noticePrefix.length), 'utf8') }));
+  const entries = contentEntries(dictionary, noticePrefix);
   return { imageBase:metadata.imageBase, entries, sites:[title, body], matchContent:true };
+}
+
+/** Translate recognized service errors as the terminal transcript adds its warning prefix. */
+export function collectCliErrorDisplayStrings(buffer, dictionary, metadata = inspectNativeBinary(buffer)) {
+  const entries = contentEntries(dictionary, 'cli-error:');
+  const plan = {imageBase:metadata.imageBase, entries, sites:[], matchContent:true};
+  if (!entries.length) return plan;
+  const fn = uniqueFunction(metadata, cli + 'render/render.stepContent');
+  const errorMessage = uniqueFunction(metadata, cli + 'steps/steps.ErrorMessage');
+  const concat = uniqueFunction(metadata, 'runtime.concatstring2');
+  // The error message is also used by machine-readable output. Here X0/X1
+  // hold the text just before it is copied into the terminal's concatenation.
+  const copyText = 0xaa0003e3;
+  plan.sites.push(findDisplaySite(buffer, fn, [
+    call(errorMessage), 0xb4000ae1, frame(0x910003fb), frame(0x9140037b), 0xa9007f7f,
+    0xb27e03e2, copyText, 0xaa0103e4, 0xaa1f03e0, ...globalAddress(1), call(concat),
+  ], copyText, {pointerRegister:0, lengthRegister:1, replayFirst:false}));
+  return plan;
 }
 
 /** Match known system announcement text, including its server-owned heap string. */

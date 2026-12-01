@@ -1,6 +1,6 @@
 (function installSwarmChinese(dictionary) {
   'use strict';
-  const VERSION = '0.3.34';
+  const VERSION = '0.3.48';
   const doc = window.document;
   if (window.location?.protocol !== 'plugin:' || !/^swarm--swarm_board-\d+$/.test(window.location?.hostname || '') || window.location?.pathname !== '/' ||
     !window.sidecar || doc.getElementById('board')?.getAttribute('data-testid') !== 'swarm-board' ||
@@ -356,10 +356,24 @@
       (stuck[2] ? phrase(' for {duration}',{duration:duration(stuck[2])},' for '+stuck[2]) : '');
     return raw;
   }
+  function earlierPostsText(raw) {
+    for (const [pattern,key,names] of [
+      [/^Show (\d+) earlier posts? \((\d+) older\)$/,'Show {count} earlier posts ({older} older)',['count','older']],
+      [/^Loading earlier posts… \((\d+) older\)$/,'Loading earlier posts… ({older} older)',['older']],
+      [/^Retry loading (\d+) earlier posts?$/,'Retry loading {count} earlier posts',['count']],
+      [/^Loading (\d+) earlier posts?\.$/,'Loading {count} earlier posts.',['count']],
+      [/^(\d+) earlier posts? could not be loaded\.$/,'{count} earlier posts could not be loaded.',['count']]
+    ]) {
+      const next = template(raw,pattern,key,names);
+      if (next !== raw) return next;
+    }
+    return exact(raw);
+  }
   function toastText(raw) {
     const remote = members().find(member => member.local === false && raw === `${member.name} runs on ${member.owner?.label || 'another machine'}; open it there.`);
     if (remote) return phrase('{name} runs on {machine}; open it there.',{name:remote.name,machine:remote.owner?.label || exact('another machine')},raw);
     for (const [pattern,key,names] of [
+      [/^Post #(\d+) was not found$/,'Post #{sequence} was not found',['sequence']],
       [/^Copied "([\s\S]*)"\. Paste it in the chat\.$/,'Copied "{text}". Paste it in the chat.',['text']],
       [/^Type "([\s\S]*)" in the chat\.$/,'Type "{text}" in the chat.',['text']],
       [/^Opening ([\s\S]*)'s conversation needs the app\.$/,"Opening {name}'s conversation needs the app.",['name']],
@@ -430,7 +444,7 @@
   texts('head > title,#loading .loading-caption,#live-label,#tabbtn-overview,#tabbtn-feed,#tabbtn-members,#tabbtn-graph,#tabbtn-raw,'+
     '#empty-title,#empty-body,.empty-hint,#ov-mode,#ov-footer .ov-hint > span,#ov-open-coord,#ov-system .ghost-btn,#ov-system .ov-sys-text > b,'+
     '#tab-feed .switch > span,#tab-graph .switch > span,#jump-latest,#replay-live,#replay-timing > option,.graph-legend > .legend-item,'+
-    '#raw-copy-label,#feed .msg-more,#feed .msg-note,#feed .divider,#feed .feed-empty-title,#feed .feed-empty > div,#feed [data-clear-filters],'+
+    '#raw-copy-label,#feed .msg-more,#feed .msg-note,#feed .divider,#feed [data-clear-filters],'+
     '.o2-doneempty,.o2-tprog.rev,.o2-msec > span,.o2-mret > span,.o2-onb-h,.o2-onb-steps > li > div > b,.o2-onb-steps > li > div > span,'+
     '.o2-onb-wait .animate-shimmer-text,.o2-m.all > span,.o2-mtag[data-testid="swarm-member-channels"]');
   texts('#swarm-title',(raw) => snapshot && !snapshot.title && raw === 'Untitled swarm' ? exact(raw) : raw);
@@ -442,6 +456,7 @@
     '#replay-caption .msg-head .msg-author,#replay-caption .msg-head .msg-to > span',memberLabel);
   texts('#ov-label .ov-label-text,#ov-status .badge,#ov-status .ov-fresh,#ov-notice,#ov-ack',overviewText);
   texts('#ov-system .ov-sys-text',systemText);
+  texts('#feed .feed-empty-title,#feed .feed-empty > div,#feed [data-load-earlier]',earlierPostsText);
   texts('#toast',toastText);
   texts('#replay-label,#replay-label > b',replayText);
   texts('#raw-meta .size',raw => template(raw,/^([\s\S]*?) · (\d+) lines?$/,'{size} · {count} lines',['size','count']));

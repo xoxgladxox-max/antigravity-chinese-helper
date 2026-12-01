@@ -1,4 +1,4 @@
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 
 const cli = 'google3/third_party/jetski/cli/';
@@ -24,7 +24,8 @@ function formats(name, values) {
 // Each expression is anchored to its display owner. Agent names, keybinding IDs,
 // tool arguments and generated text never pass through these replacements.
 export const cliSubagentLiteralProfiles = [
-  literal(agents + 'View', '(active: ', 1, 2, 8, [24, 'runtime.concatstring3']),
+  {name:agents + 'View', optional:true, resolve:relocateStatusLiteralLayouts,
+    literals:[[0,8,1,2,'(active: ']], layouts:[24,28].map(at => ({verifiedCalls:[[at,'runtime.concatstring3']]}))},
   formats(selections, ['%d running, %d done', '%d done']),
   literal(selections, 'Subagents', 5, 5, -8),
   literal(agents + 'Update.func3', 'Already using default agent.', 2, 3, 8,
@@ -50,10 +51,12 @@ export const cliSubagentLiteralProfiles = [
   formats(detail + 'buildContentLines', ['Trajectory — %s (%d steps)']),
   ...[
     ['Prompt', 4], ['(no prompt available)', 3], ['  (no subagent data)', 3], ['Tools', 3, 5],
-    ['No tools used yet', 4], ['⚠ Approval Required', 4], ['Tool', 13, 14, -4],
+    ['No tools used yet', 4], ['Tool', 13, 14, -4],
     ['Yes, approve', 5, 7], ['No, deny', 5, 7], ['Answer', 5, 7], ['Skip', 5, 7],
     ['No steps yet', 3], ['⚠ Error', 4],
   ].map(args => literal(detail + 'buildContentLines', ...args)),
+  {name:detail + 'buildContentLines', optional:true, resolve:relocateStatusLiteralLayouts,
+    layouts:[4,2,1].map(reg => ({literals:[[0,8,reg,reg + 1,'⚠ Approval Required']]}))},
   ...[
     ['navigate', 4], ['select', 2, 4, -60], ['confirm', 2, 4, -48], ['cancel', 6, 6, -44],
   ].map(args => literal(detail + 'renderHints', ...args)),

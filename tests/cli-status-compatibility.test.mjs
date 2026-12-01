@@ -70,6 +70,12 @@ test('a moved display label is selected by its conditional instruction', () => {
   const located = relocateStatusLiteralGroup(buffer,metadata,profile);
   assert.equal(located.literals[0][0],0x60);
   assert.deepEqual(located.guards,[[0x6c,choice]]);
+  const bothBranches = {...profile, occurrences:2};
+  assert.throws(() => relocateStatusLiteralGroup(buffer,metadata,bothBranches), /布局已变化/);
+  buffer.writeUInt32LE(choice,0x2c);
+  const repeated = relocateStatusLiteralGroup(buffer,metadata,bothBranches);
+  assert.deepEqual(repeated.literals.map(([pointer]) => pointer),[0x20,0x60]);
+  assert.deepEqual(repeated.guards,[[0x2c,choice],[0x6c,choice]]);
 });
 
 test('the tip prefix and body follow the relocated final concatenation', () => {

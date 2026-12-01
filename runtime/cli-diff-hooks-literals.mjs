@@ -1,4 +1,4 @@
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 
 const model = 'google3/third_party/jetski/cli/model/model.';
 const diff = model + '(*DiffModel).';
@@ -28,11 +28,23 @@ function argument(name, text, register, offset, consumer, length = register + 1,
 // The native formatter appends "s" only when the count exceeds one. Keep that
 // choice in the display expression: “钩子：1” / “钩子：2 个”.
 function hookCount(name) {
-  return expression(name, [format('  %d hook'), [52, 60, 3, 4, 's', undefined, 'cli-hook-count:']],
-    [[72, concat(2)]]);
+  const layout = (offset, call) => ({
+    literals:[format('  %d hook'),[offset,offset + 8,3,4,'s',undefined,'cli-hook-count:']],
+    verifiedCalls:[[call,concat(2)]],
+  });
+  return {name, optional:true, resolve:relocateStatusLiteralLayouts, layouts:[layout(52,72),layout(48,68)]};
 }
 
 export const cliDiffHooksLiteralProfiles = [
+  expression(model + 'diffHeader', [[0,-4,2,1,'Diff',undefined,'cli-panel:'],
+    [64,72,1,2,'Diff',undefined,'cli-panel:']], [[76,concat(4)]]),
+  // The legend stores each status enum beside its caption and length.
+  // The underlying changelist status and commit parser use separate data.
+  expression(model + 'commitTreePalette.legend', [
+    [0,20,7,6,'LGTM',undefined,'cli-panel:'], [40,48,6,7,'pending',undefined,'cli-panel:'],
+    [68,88,7,6,'submitted',undefined,'cli-panel:'], [104,112,6,7,'not mailed',undefined,'cli-panel:'],
+  ]),
+  expression(model + 'computeLineDiff', [[0,8,0,1,'@@ %d lines hidden @@',24,'cli-panel:']]),
   ...labels(diff + 'detailHints', ['discard edits', 3, 5], ['resume editing', 3],
     ['back', 3], ['next/prev diff', 4, 2, -4], ['search', 5], ['cycle file', 5],
     ['comment', 6, 6, -60], ['delete comment', 6], ['next conversation', 6, 6, -68],
@@ -119,8 +131,12 @@ export const cliDiffHooksLiteralProfiles = [
   argument(hooks + 'viewAddMatcher', 'Add new matcher for ', 1, 12, concat(2)),
   argument(hooks + 'viewHookForm', '  Event: ', 1, 24, concat(4)),
   argument(hooks + 'viewHookForm', '  Matcher: ', 1, 12, concat(2)),
-  ...[['Name:', -36], ['Command:', -36], ['Timeout (seconds):', -40]].map(([text, distance]) =>
-    argument(hooks + 'viewHookForm', text, 1, 8, hooks + 'writeFormField', 2, distance)),
+  ...[['Name:',-36,52],['Command:',-36,52],['Timeout (seconds):',-40,56]].map(([text, distance, call]) => ({
+    name:hooks + 'viewHookForm', optional:true, resolve:relocateStatusLiteralLayouts, layouts:[
+      {literals:[str(text,1,2,distance)], verifiedCalls:[[8,hooks + 'writeFormField']]},
+      {literals:[str(text,2)], verifiedCalls:[[call,hooks + 'writeFormField']]},
+    ],
+  })),
   argument(hooks + 'viewHookForm', 'Switch field', 2, 12, hooks + 'newKeyHint'),
   ...formats(hooks + 'viewHookDetails', '  (timeout: %ds)'),
 ];

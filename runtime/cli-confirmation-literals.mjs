@@ -1,5 +1,6 @@
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 import { fileOffsetFor, pageAddress } from './cli-localization.mjs';
+import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
 
 const model = 'google3/third_party/jetski/cli/model/model.(*ToolConfirmationModel).';
 
@@ -8,20 +9,27 @@ const model = 'google3/third_party/jetski/cli/model/model.(*ToolConfirmationMode
 // label into its closure at +0x30/+0x38, but the sender never reads those two
 // fields. It sends the enum and rule, and handles any typed amendment separately.
 const readers = [
-  ['canAmend', 384, [[0x48, 0xf8617801]]],
-  ['escDisabledHint', 240, [[0x38, 0xf8637803], [0x60, 0xf8647804]]],
-  ['autoModeSelected', 112, [[0x38, 0xf8617801]]],
-  ['Update', 3776, [[0x1f0, 0xf100003f], [0x1f8, 0x9a810084]]],
-  ['updateExpandedDiff', 1920, [[0x348, 0xeb02003f]]],
-  ['handleConfirm', 1248, [[0x168, 0xa9409484], [0x174, 0xf8637803], [0x450, 0xa9028c01], [0x458, 0xa9039001]]],
-  ['handleConfirm.func1', 432, [[0x1c, 0xa9451b45], [0x28, 0xa940a347], [0x2c, 0xa9418b41],
-    [0x30, 0xa9442740], [0x38, 0xf940174a], [0x40, 0xf940334b], [0x128, 0xa90b83e2], [0x134, 0x9102a3e1]]],
+  ['canAmend', {384:[[0x48, 0xf8617801]]}],
+  ['escDisabledHint', {240:[[0x38, 0xf8637803], [0x60, 0xf8647804]]}],
+  ['autoModeSelected', {112:[[0x38, 0xf8617801]]}],
+  ['Update', {
+    3776:[[0x1f0, 0xf100003f], [0x1f8, 0x9a810084]],
+    3984:[[0x1f4, 0xf100003f], [0x1fc, 0x9a810084]],
+  }],
+  ['updateExpandedDiff', {1920:[[0x348, 0xeb02003f]], 1968:[[0x350, 0xeb02003f]]}],
+  ['handleConfirm', {
+    1248:[[0x168, 0xa9409484], [0x174, 0xf8637803], [0x450, 0xa9028c01], [0x458, 0xa9039001]],
+    1344:[[0x194, 0xa9409484], [0x1a0, 0xf8637803], [0x4a4, 0xa9028c01], [0x4ac, 0xa9039001]],
+  }],
+  ['handleConfirm.func1', {432:[[0x1c, 0xa9451b45], [0x28, 0xa940a347], [0x2c, 0xa9418b41],
+    [0x30, 0xa9442740], [0x38, 0xf940174a], [0x40, 0xf940334b], [0x128, 0xa90b83e2], [0x134, 0x9102a3e1]]}],
 ];
 
 function verifyReaders(buffer, metadata) {
-  for (const [method, size, instructions] of readers) {
+  for (const [method, layouts] of readers) {
     const name = model + method, fn = metadata.functions.get(name);
-    if (!fn || fn.size !== size || metadata.ambiguousFunctions?.has(name) ||
+    const instructions = layouts[fn?.size];
+    if (!instructions || metadata.ambiguousFunctions?.has(name) ||
         instructions.some(([offset, word]) => buffer.readUInt32LE(fn.fileOffset + offset) !== word)) {
       throw new CliCompatibilityError('CLI 工具确认选项的读取方式已变化');
     }
@@ -37,25 +45,31 @@ function confirmationProfile(buffer, metadata, profile, dictionary) {
     const lengths = ['No, deny creation', 'Yes, allow access'].map(text =>
       Buffer.byteLength(strings['cli-ui:' + text] || strings[text] || text));
     if (lengths[0] !== lengths[1]) throw new CliCompatibilityError('CLI 文件操作选项需要等长的拒绝创建和允许访问译文');
+    const blocks = choiceBlocks.map(block => relocateStatusLiteralGroup(buffer, metadata, {name:profile.name, ...block}));
+    return {...profile, size:blocks[0].size, guards:blocks.flatMap(block => block.guards),
+      literals:blocks.flatMap(block => block.literals)};
   }
   return profile;
 }
 
-const tell = 'No, and tell %s what to do differently';
-export const cliConfirmationLiteralProfiles = [
-  {name:model + 'choices', optional:true, size:5360, resolve:confirmationProfile,
-    guards:[[0x110, 0xa9009003], [0x120, 0xa9019003], [0xc54, 0xa9008c02],
-      [0x1168, 0x9a821021], [0x1180, 0x9a821021], [0x1190, 0x9a821022], [0x119c, 0x9a811041]],
+// The edit and permission branches moved independently in 1.5.17. Each
+// retains its own checked stores/selects; all three amendment labels call Sprintf.
+const choiceBlocks = [
+  {guards:[[0x110, 0xa9009003], [0x120, 0xa9019003]],
     literals:[
       [0x104,0x10c,3,4,'Yes, accept this change'], [0x118,0x124,4,3,'No, reject this change'],
       [0x1ec,0x1e4,8,8,'Yes, and always allow non-workspace access'],
+    ]},
+  {occurrences:3, literals:[[0,8,0,1,'No, and tell %s what to do differently',28]]},
+  {guards:[[0xc54, 0xa9008c02], [0x1168, 0x9a821021], [0x1180, 0x9a821021],
+      [0x1190, 0x9a821022], [0x119c, 0x9a811041]],
+    literals:[
       [0x638,0x640,3,4,'Yes, elevate'], [0x64c,0x658,4,3,'No, deny'], [0x8f0,0x8fc,5,4,'No, deny'],
       [0xc48,0xc50,2,3,'Yes, run command'], [0xddc,0xdbc,7,7,'No, cancel'],
       [0x1158,0x1188,1,1,'No, deny creation'], [0x1160,0x118c,2,2,'No, deny access'],
       [0x1170,0x1198,1,2,'Yes, allow creation'], [0x1178,0x1188,2,1,'Yes, allow access'],
       [0x1224,0x1230,5,4,'Yes, and always allow non-workspace access'],
-      ...[[0x2dc,tell], [0xf9c,tell], [0x13ec,tell],
-        [0x6b0,'Yes, grant permission for %s in this conversation'],
+      ...[[0x6b0,'Yes, grant permission for %s in this conversation'],
         [0x764,'Yes, grant permission for %s (Persist to %s)'],
         [0x7b8,'No, and always deny for %s in this conversation'],
         [0x86c,'No, and always deny for %s (Persist to %s)'],
@@ -69,6 +83,9 @@ export const cliConfirmationLiteralProfiles = [
       ...[[0x6f4,4], [0x7fc,4], [0xae8,3], [0xb9c,4]].map(([offset, reg]) =>
         [offset,offset-4,reg,reg-1,'remote settings']),
     ]},
+];
+export const cliConfirmationLiteralProfiles = [
+  {name:model + 'choices', optional:true, resolve:confirmationProfile},
   {name:model + 'withAutoModeChoice', optional:true, size:224, resolve:confirmationProfile,
     literals:[[0x8c,0x84,9,9,'Yes, and use Auto mode until you exit (auto-approve edits and safe commands)']]},
   {name:model + 'standardChoices', optional:true, size:976, resolve:confirmationProfile,

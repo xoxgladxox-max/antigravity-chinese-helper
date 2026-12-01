@@ -87,8 +87,6 @@ const boardLiterals = [
   ["tui.age", "%dd ago", 0x128, 0x130, 0, 1, 0x140, "fmt.Sprintf"],
   ["tui.age", "%dm ago", 0x17c, 0x184, 0, 1, 0x194, "fmt.Sprintf"],
   ["tui.age", "just now", 0x1a4, 0x1ac, 0, 1],
-  ["tui.view", "  (No posts by or to %s yet · esc to show all)", 0x348, 0x350, 0, 1, 0x364, "fmt.Sprintf"],
-  ["tui.view", "  (No posts on the message board yet)", 0x3e8, 0x3f0, 3, 4],
   ["tui.view", "No swarm active. Press 'q' to return.", 0x4ac, 0x4b4, 0, 1],
   ["tui.layout", "Swarm", 0xa4, 0x98, 4, 6],
   ["tui.layout", "⚠ %d %s waiting in the CLI · q to return", 0x6a4, 0x6ac, 0, 1, 0x6c0, "fmt.Sprintf", true],
@@ -129,6 +127,20 @@ const boardLiterals = [
 
 const boardUsage = 'usage: /swarm board [--channel <name>]';
 const rosterPosition = ' · %d of %d';
+const composeBoard = target('tui.composeBoard');
+const emptyBoardLiterals = [
+  [0,8,0,1,'  (No posts by or to %s yet · esc to show all)',28,namespace],
+  [0,8,3,4,'  (No posts on the message board yet)',undefined,namespace],
+].map(literal => ({
+  name:target('tui.view'), optional:true, literals:[literal],
+  resolve(buffer, metadata, profile) {
+    // The board body moved into composeBoard, while view still handles a
+    // missing swarm. Older releases render both in view.
+    const name = metadata.functions.has(composeBoard) ? composeBoard : profile.name;
+    return relocateStatusLiteralGroup(buffer,metadata,{...profile,name});
+  },
+}));
+
 const groupedLiterals = [
   // A clipped roster shows either one row or a span of visible rows.
   {name:target('tui.rosterPosition'), optional:true, resolve:relocateStatusLiteralGroup,
@@ -146,7 +158,7 @@ const groupedLiterals = [
     verifiedCalls:[[0x18,'fmt.errorf']]},
 ];
 
-export const cliSwarmLiteralProfiles = [...groupedLiterals,...boardLiterals.map(([name, original, ptr, len, pr, lr, offset, consumer, plural]) => {
+export const cliSwarmLiteralProfiles = [...groupedLiterals,...emptyBoardLiterals,...boardLiterals.map(([name, original, ptr, len, pr, lr, offset, consumer, plural]) => {
   const owner = name === 'tui.planNote' ? board + 'boardStyles.planNote' : target(name);
   return {name:owner, optional:true, resolve:relocateStatusLiteralGroup,
     literals:[[0,len-ptr,pr,lr,original,undefined,namespace]],
@@ -256,17 +268,18 @@ const commandDescriptions = [
       call(cli+'render/render.WrapAll')]},
 ];
 
-export function collectCliSwarmDescriptionStrings(buffer, dictionary, metadata) {
+export function collectCliSkillAndSwarmDescriptionStrings(buffer, dictionary, metadata) {
   const values = dictionary.strings ?? dictionary;
-  const rolePrefixes = ['narrator','monitor','pane'].map(role => `builtin-skill:swarm_${role}:description:`);
-  const roleDescriptions = Object.keys(values).flatMap(key => {
-    const prefix = rolePrefixes.find(candidate => key.startsWith(candidate));
-    return prefix ? [[key.slice(prefix.length),key]] : [];
+  // The lookup consumes the complete official description before the native
+  // renderer wraps or truncates it. Skill names and files stay under CLI control.
+  const builtinDescriptions = Object.keys(values).flatMap(key => {
+    const match = /^builtin-skill:[^:]+:description:(.+)$/s.exec(key);
+    return match ? [[match[1],key]] : [];
   });
   return collectDisplayStrings(buffer,dictionary,metadata,commandDescriptions,[
     [skillDescription,'swarm-ui:skill-description:'+skillDescription],
     [pluginDescription,'cli-ui:'+pluginDescription],
-    ...roleDescriptions,
+    ...builtinDescriptions,
   ]);
 }
 

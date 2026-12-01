@@ -7,7 +7,7 @@
   if (!document.documentElement || !document.body) return null;
   window.__antigravityChineseHelper?.uninstall?.();
 
-  const VERSION = '0.3.46';
+  const VERSION = '0.3.48';
   let strings, translationIndex;
   setStrings(dictionary);
   let stopped = false;
@@ -4036,6 +4036,22 @@
     'See go/jetski-agent-sidecars#trusted-locations.':'请参阅 go/jetski-agent-sidecars#trusted-locations。'
   };
   const nativeCallbackCopyEntries = new Map();
+  function prepareNativeCallbackCopy(entry, kind, prepare, translate) {
+    const original = entry.invoke ?? entry.original, owner = entry.owner ?? window;
+    let localized, prepared = false;
+    // Resolve localized dependencies on first use, after the other UI hooks.
+    entry.invoke = function nativeCallbackCopyDisplay(...args) {
+      if (!prepared) {
+        prepared = true;
+        const localize = text => hooks.some(hook => hook.owner === owner && hook.key === entry.key && owner[entry.key] === hook.wrapper)
+          ? translate(text) : text;
+        try { localized = prepare(localize); }
+        catch { /* Keep a changed native callback intact. */ }
+      }
+      return Reflect.apply(localized ?? original,this,args);
+    };
+    nativeCallbackCopyEntries.set(entry,kind);
+  }
   for (const entry of nativeFunctions) {
     const handler = entry.source.includes('addEventHandler:') && entry.source.includes('addHookToHandler:') &&
       entry.source.includes('alert("Command is required")');
@@ -4046,26 +4062,15 @@
     if (!handler && !configuration && !sidecarWarning) continue;
     const words = handler ? ['Command is required'] : configuration ? ['Configuration saved successfully!','Hook with this name already exists']
       : Object.keys(sidecarWarningLabels);
-    const original = entry.invoke ?? entry.original;
-    let localized, prepared = false;
-    // Compile owned callback copy once, after nested UI dependencies are installed.
-    entry.invoke = function nativeCallbackCopyDisplay(...args) {
-      if (!prepared) {
-        prepared = true;
-        const bindings = [...new Set(sourceOf(entry.original).match(/[A-Za-z_$][\w$]*/g))].filter(name => {
-          if (name === 'this') return false;
-          try { const value = readBinding(name); return typeof value === 'function' || (value !== null && typeof value === 'object'); }
-          catch { return false; }
-        });
-        const localizeCopy = text => hooks.some(hook => hook.owner === (entry.owner ?? window) && hook.key === entry.key &&
-          hook.owner[hook.key] === hook.wrapper) ? label(`${sidecarWarning ? 'sidecar-warning' : 'native-alert'}:${text}`,
-            (sidecarWarning ? sidecarWarningLabels : hookAlertLabels)[text]) : text;
-        try { localized = localizeLiterals(entry,words,[],localizeCopy,bindings); }
-        catch { /* A changed native owner keeps its original callback branch. */ }
-      }
-      return Reflect.apply(localized ?? original,this,args);
-    };
-    nativeCallbackCopyEntries.set(entry,sidecarWarning ? 'native-sidecar-warning' : 'native-hook-alert');
+    prepareNativeCallbackCopy(entry,sidecarWarning ? 'native-sidecar-warning' : 'native-hook-alert', localize => {
+      const bindings = [...new Set(sourceOf(entry.original).match(/[A-Za-z_$][\w$]*/g))].filter(name => {
+        if (name === 'this') return false;
+        try { const value = readBinding(name); return typeof value === 'function' || (value !== null && typeof value === 'object'); }
+        catch { return false; }
+      });
+      return localizeLiterals(entry,words,[],localize,bindings);
+    },text => label(`${sidecarWarning ? 'sidecar-warning' : 'native-alert'}:${text}`,
+      (sidecarWarning ? sidecarWarningLabels : hookAlertLabels)[text]));
   }
 
   // These native source branches distinguish a missing display name from a
@@ -4350,6 +4355,15 @@
     seq(['A ',C,' with ID ',C,' already exists.'],c => ['ID 为 ',c[3],' 的',c[1] === 'scheduled task' ? '定时任务' : '自动化任务','已存在。']),
     seq(['ID: ',C],c => ['ID：',c[1]])
   ]);
+  const automationSourceList = (names,readOnly) => names.replace(/, | and /g,'、')+(readOnly ? '（只读）' : '');
+  ui('automation-instructions-sources', ['automation-instructions-reads','Reads ','read-only'], [], {
+    element(node,props,React) {
+      if (node.props['data-testid'] !== 'automation-instructions-reads') return node;
+      const [prefix,names,suffix] = node.props.children;
+      if (prefix !== 'Reads ' || typeof names !== 'string' || !['',', read-only'].includes(suffix)) return node;
+      return preserveDisplayText(node,label('Reads','读取')+' '+automationSourceList(names,suffix !== ''),React);
+    }
+  });
   ui('automation-details-settings', ['"automation-settings"','"automation-schedule-value"','"automation-next-run"'], [
     seq(['Runs',' ',C,C,' ','with',' ',C,' ','on this computer.'],(c,node,props,React) => {
       const project = c[3];
@@ -4363,8 +4377,10 @@
       const {testId,value} = node.props;
       if (testId === 'automation-model-value' && typeof value === 'string' && value.endsWith(' · This computer'))
         return React.cloneElement(node,{value:value.slice(0,-'This computer'.length)+label('This computer','本机')});
-      if (node.props.icon === 'article' && node.props.label === 'Reads' && typeof value === 'string')
-        return React.cloneElement(node,{label:label('Reads','读取'),value:value.replace(/, read-only$/,'（只读）')});
+      if (node.props.icon === 'article' && node.props.label === 'Reads' && typeof value === 'string') {
+        const names = value.replace(/, read-only$/,'');
+        return React.cloneElement(node,{label:label('Reads','读取'),value:automationSourceList(names,names !== value)});
+      }
       return node;
     }
   });
@@ -4693,6 +4709,18 @@
         ? label('model-badge:New','新上线') : null;
     }
   });
+  ui('permissions-source-badge',['tagTitle','tagDescription','max-w-[200px]'],[],{
+    element(node,props,React) {
+      const option = props.option;
+      if (option?.tagTitle !== 'From settings') return node;
+      const text = node.props.children;
+      if (node.type === 'span' && text === option.tagTitle)
+        return React.cloneElement(node,{children:label(text,'来自设置')});
+      if (node.type !== 'div' || typeof text !== 'string' || text !== option.tagDescription?.trim()) return node;
+      const display = options.translate?.(text) ?? (text.endsWith(' setting') ? `“${text.slice(0,-' setting'.length)}”的设置` : null);
+      return display ? preserveDisplayText(node,display,React) : node;
+    }
+  });
   const orchestratorEffortText = node => node.type === 'span' && node.props.className === 'shrink-0 opacity-70'
     ? displayedModelEffort(node.props.children) : null;
   ui('orchestrator-model-menu',['orchestrator-picker-row','orchestrator-picker-effort'],[],{
@@ -4706,6 +4734,10 @@
   });
   ui('orchestrator-model-setting',['orchestrator-picker-label-','orchestrator-picker-value-'],[],{
     text:orchestratorEffortText,
+    elementProperties:['rightElement']
+  });
+  ui('orchestrator-mode-control',['orchestrator-mode','Orchestrator model selection'],[],{
+    ariaLabels:{'Orchestrator model selection':'选择编排器模型模式'},
     elementProperties:['rightElement']
   });
   ui('model-effort-context',['model-selector-effort-option','model-selector-context-window-submenu'],[],{
@@ -6500,6 +6532,42 @@
   function preserveDisplayText(node,children,React) {
     return children === node.props.children ? node : React.cloneElement(node,{children,'data-ch-keep':true});
   }
+  ui('settings-search', ['settings-search-input','settings-search-empty','settings-search-results'], [], {
+    ariaLabels:{'Search settings':'搜索设置','Settings search results':'设置搜索结果','Clear search':'清空搜索'},
+    element(node,props,React) {
+      const {children,'data-testid':id,title,className} = node.props;
+      if (id === 'settings-search-empty' && Array.isArray(children) && typeof children[1] === 'string') {
+        const text = options.translate?.('No settings match '+children[1]);
+        return text ? preserveDisplayText(node,text,React) : node;
+      }
+      if (node.type !== 'span' || className !== 'text-xs text-muted-foreground truncate' || typeof title !== 'string' || children !== title) return node;
+      const text = title.split(' › ').map(part => options.translate?.(part) ?? part).join(' › ');
+      return text === title ? node : React.cloneElement(node,{title:text,children:text});
+    }
+  });
+  ui('remote-message-search', ['agent-remote-session-search-input','agent-remote-session-search-empty','agent-remote-session-search-older-banner'], [
+    seq(['Searching ',C,' loaded',' ',['message','messages'],' — older history available'],c =>
+      ['正在搜索已加载的 ',c[1],' 条消息，可加载更早的记录'])
+  ], {
+    ariaLabels:{'Search results':'搜索结果'},
+    element(node,props,React) {
+      const {children,'data-testid':id,title} = node.props;
+      if (id === 'agent-remote-session-search-empty' && Array.isArray(children) && typeof children[1] === 'string') {
+        const scope = children[3] === ' in loaded messages.' ? '已加载的消息中' : '';
+        return preserveDisplayText(node,`${scope}未找到与“${children[1]}”匹配的消息。`,React);
+      }
+      if (id === 'agent-remote-session-search-count' && typeof children === 'string') {
+        const match = /^(\d+\+?) matches?$/.exec(children);
+        if (match) return React.cloneElement(node,{children:`${match[1]} 条匹配消息`});
+      }
+      if (id === 'agent-remote-session-search-result')
+        return detailTree(node,React,child => child.type === 'p' || child.props.className === 'truncate font-medium text-foreground'
+          ? React.cloneElement(child,{'data-ch-keep':true}) : child);
+      if (id === 'agent-remote-session-search-thread-badge' && typeof title === 'string' && title.startsWith('Thread: '))
+        return React.cloneElement(node,{title:`消息串：${title.slice('Thread: '.length)}`,'data-ch-keep':true});
+      return node;
+    }
+  });
   const cookieDialogMessages = {
     'browser-site-data-delete-error':seq(["Couldn't delete cookies for ",C,'. Try again.'],c => ['无法删除“',c[1],'”的 Cookie，请重试。']),
     'browser-site-data-no-match':seq(['No sites match “',C,'”.'],c => ['没有与“',c[1],'”匹配的网站。'])
@@ -6614,7 +6682,10 @@
       ['此',entityLabel(c[1]),'由自动化任务 ',c[4],' 管理，只能通过删除该自动化任务来删除。']),
     seq(['Permanently delete',' ',C,C,'.'],c => ['永久删除 ',c[2],c[3],'。']),
     seq([' including ',C],c => ['，包括 ',c[1]])
-  ], {elementProperties:['description']});
+  ], {
+    elementProperties:['description'],
+    ariaLabels:{'Edit project name':'编辑项目名称','Edit workspace name':'编辑工作区名称'}
+  });
   ui('automation-project', ['This project was created for','automation. '], [
     seq(['This project was created for',' ',C,' ','automation. ',C],c => ['此项目为',c[2] === 'an' ? '一个' : c[2],'自动化任务创建。',c[5]]),
     seq(['the ',C],c => [c[1],' '])
@@ -7379,6 +7450,30 @@
       return !props.description && text === 'Enter the required configuration values to install this MCP server.'
         ? React.cloneElement(node,{children:label('mcp-config:default-description','请填写安装此 MCP 服务器所需的配置项。')}) : node;
     }
+  });
+  ui('mcp-sign-in-retry', ['Sign-in is currently unavailable.','Retry loading sign-in for'], [], {
+    element(node,props,React) {
+      const {message,action} = node.props;
+      if (message !== 'Sign-in is currently unavailable.' || action?.ariaLabel !== `Retry loading sign-in for ${props.name}`) return node;
+      return React.cloneElement(node,{
+        message:label(message,'目前无法登录。'),
+        action:{...action,ariaLabel:`重试加载 ${props.name} 的登录界面`,label:label(action.label,'重试')}
+      });
+    }
+  });
+  ui('expired-inline-card-status', ['data-inline-card-state','No longer active'], [], {
+    labels:{'No longer active':'已失效'}
+  });
+  ui('inline-card-freeform', ['inline-card-freeform-input','Type your own answer'], [], {
+    ariaLabels:{'Type your own answer':'输入你自己的答案'},
+    element(node,props,React) {
+      const {placeholder,'data-testid':id} = node.props;
+      return id === 'inline-card-freeform-input' && placeholder === 'Type your own answer'
+        ? React.cloneElement(node,{placeholder:label(placeholder,'输入你自己的答案')}) : node;
+    }
+  });
+  ui('remote-quoted-message', ['data-quote-unloaded','Quoted message'], [], {
+    labels:{'Quoted message':'引用的消息'}
   });
   ui('mcp-catalog-empty-search', ['Search for MCP servers to add to your configuration','No MCP servers found for'], [
     seq(['No MCP servers found for "',C,'"'], (children,node) => {
@@ -8485,6 +8580,20 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   const definitionIds = uiDefinitions.filter(value => !value.stepKind && value.markers.length).map(value => value.id);
   for (let index=0;index<uiEntries.length;index++) lexicalUiDescendants(uiEntries[index],definitionIds);
 
+  // Translate the app-supplied drafts at their native display entry points.
+  for (const [markers,literals] of [
+    [['remote-automation-chat-card','Help me set up a remote automation'],
+      /" Help me set up a remote automation to "/g],
+    [['cloud-trigger-detail-edit-in-chat','Help me update my remote automation'],
+      /` Help me update my remote automation \$\{[\w$]+\}: `/g]
+  ]) {
+    const entry = uiEntries.find(candidate => markers.every(marker => candidate.source.includes(marker)));
+    if (!entry) continue;
+    const source = entry.source.replace(literals, text => `__chStatusLabel(${text})`);
+    prepareNativeCallbackCopy(entry,'native-remote-automation-draft',localize => compileFormatter(source,localize),
+      text => options.translate?.(text) ?? text);
+  }
+
   const uiKeys = [], installedUiEntries = new WeakSet();
   function installUiEntry(entry) {
     if (installedUiEntries.has(entry)) return;
@@ -8811,6 +8920,12 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     voice-dock-input voice-dock-send voice-dock-compose app-icon-new-conversation-button
     titlebar-more-actions toggle-overview-panel voice-start-button side-panel-new-tab-button
     sidebar-toggle sidebar-search-button toggle-maximize-pane toggle-aux-sidebar
+    customize-sidebar-button customize-inbox-mode customize-archived-only customize-fold-working
+    customize-auto-pin customize-filter-scheduled customize-filter-plugins remote-automation-chat-card
+    titlebar-cloud-icon coordinator-name-input coordinator-goal-input new-coordinator-button conversation-resolve-button
+    feed-details-expand marketplace-filter-button aux-pane-floating-composer app-logo-menu-trigger
+    agent-remote-session-search-input agent-remote-session-search-clear agent-remote-session-search-prev
+    agent-remote-session-search-next agent-remote-session-search-close session-copy-thread-link permissions-override-info-icon
     mobile-search-conversations mobile-toggle-aux-sidebar
     trigger-cel-tokens trigger-cel-functions cloud-trigger-detail-kebab sidecar-detail-close
     automation-untrusted-warning automation-error cloud-trigger-kebab new-sidecar-name
@@ -9247,6 +9362,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     if (el.tagName === 'OPTION' && isComputerUseControl(el)) label = permissionScopeLabels[el.value] ?? label;
     if (label === 'Side Question' && el.matches(selectionActionLabel+','+sideQuestionPanelLabel)) label = 'side-question:default-title';
     if ((label === 'Help' || label === 'Help:') && el.matches(sideQuestionPanelLabel)) label = 'side-question:'+label;
+    if (label === 'Working' && el.closest('[data-testid="section-header"][data-section-id="inbox-working"]')) label = 'sidebar-inbox:Working';
     const translated = translate(label, el.closest('.pdf-sdk-root') ? 'pdf' : '');
     if (!translated) { texts.delete(node); return; }
     texts.set(node, {original:node.data, translated});

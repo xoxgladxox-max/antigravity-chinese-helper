@@ -1,5 +1,5 @@
 import { CliCompatibilityError } from './cli-compatibility.mjs';
-import { addressInstructions } from './native-strings.mjs';
+import { addressInstructions, fileOffsetFor, pageAddress, stringLengthImmediate } from './native-strings.mjs';
 import { inspectNativeBinary } from './backend-metadata.mjs';
 import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
 
@@ -173,26 +173,47 @@ export function collectCliDisplayStrings(buffer, dictionary, metadata = inspectN
     site:sites[0], sites, unsupported};
 }
 
-// These are the built-in options in agy 1.5.9, rather than arbitrary setting
-// strings. Saved JSON values may have different addresses from their literals.
+// Built-in local and remote setting options. Saved JSON values may have
+// different addresses from the labels selected for display.
 const settingDisplayValues = [
   'terminal', 'light', 'solarized light', 'colorblind-friendly light', 'dark',
   'solarized dark', 'colorblind-friendly dark', 'tokyo night',
   'full screen (altscreen)', 'native terminal (inline)',
   'fast', 'medium', 'slow', 'off', 'on', 'default', 'vim',
   'always proceeds', 'agent decides', 'asks for review',
+  'request review', 'always-proceed (turbo)', 'always ask', 'always proceed',
   'request-review', 'proceed-in-sandbox', 'always-proceed', 'strict',
   'grouped', 'none', 'low', 'high', 'auto', 'accept-edits', 'plan',
   'Queue', 'Send Immediately', 'dictation',
   'auto ($EDITOR)', 'other...',
 ];
 const dynamicSettingHints = [
+  'Configure prompt editing keybindings (default or vim) and vim options.',
+  'Configure live voice calls and dictation (/voice).',
+  'Shows only agent responses and collapses tool activity into a compact token usage summary.',
+  'Groups related tool calls and thoughts into concise summaries while keeping commands and responses visible.',
+  'Shows every tool call, command, and thought in full as the agent works.',
+  'Full screen: flicker-free long chats (Shift/Option for native selection). Native terminal: preserves terminal behavior, but may flicker or truncate.',
+  'Group conversations under the workspace they belong to.',
+  'Show a single flat, most-recent-first list.',
+  'The voice chosen in the Hub, else Fola',
+  'Live mode when it is available, else dictation',
+  'A live voice call with the agent',
+  'Dictation of a prompt',
   'full screen (altscreen) is ideal for long conversations but requires holding Shift/Option for native text selection. Native Terminal experience (inline) preserves native terminal behavior but may truncate long conversations and flicker when toggling views.',
   "'default': standard behavior. 'accept-edits': auto-approve file edits, prompt for commands. 'auto': auto-approve edits and safe commands, prompt on irreversible actions. 'plan': research and plan without making changes",
   'Agent always asks for confirmation before executing terminal commands (except those in the Allow list).',
   'Terminal command automatically proceeds if the command runs inside the sandbox. Otherwise, it requests review.',
   'Agent never asks for confirmation before executing terminal commands (except those in the Deny list). This provides the Agent with the maximum ability to operate over long periods without intervention, but also has the highest risk of an Agent executing an unsafe terminal command.',
   'Agent prompts for all non-read tools.',
+  'Agent asks before each file edit, unless always-proceed.',
+  'Agent edits files without asking.',
+  'Agent researches and writes a plan for review before making changes.',
+  'Ask before sensitive operations.',
+  'Every command requires approval.',
+  'Run all commands without restrictions.',
+  'Agent always asks for review.',
+  'Agent never asks for review.',
   'Queue until after the current turn.',
   'Send into the current turn; the agent reads it after its current step.',
 ];
@@ -217,9 +238,13 @@ function findSettingOptionSite(buffer, renderer, equal) {
       return ((low >>> 10) & 0xfff) + ((high >>> 10) & 0xfff) * 4096;
     };
     const label = fieldOffset(matched), value = fieldOffset(matched + 12);
-    if (value === null || label !== value + 16 || word(matched + 8) !== 0xa9400b61 ||
-        word(matched + 20) !== 0xa9401b65 || word(matched + 24) !== 0xf100005f ||
-        word(matched + 28) !== 0x9a861044 || word(matched + 32) !== 0x9a851023) continue;
+    if (value === null || label !== value + 16) continue;
+    // Go may allocate other registers to the raw strings. Both layouts select
+    // the display label into X3/X4, after the option identity was compared.
+    const selected = [8,20,24,28,32].map(delta => word(matched + delta));
+    const layouts = [[0xa9400b61,0xa9401b65,0xf100005f,0x9a861044,0x9a851023],
+      [0xa9401762,0xa9401f66,0xf10000bf,0x9a8710a4,0x9a861043]];
+    if (!layouts.some(layout => layout.every((expected,index) => selected[index] === expected))) continue;
     const fileOffset = renderer.fileOffset + matched;
     sites.push({rva:renderer.rva + matched + 32, fileOffset:fileOffset + 32, word:word(matched + 32),
       pointerRegister:3, lengthRegister:4, replayFirst:true, contextFileOffset:fileOffset,
@@ -237,18 +262,23 @@ function findSettingOptionListSites(buffer, renderer, policy, concat, render) {
   const stackLoad = (at, register) => ((word(at) & 0xffc003ff) >>> 0) === ((0xf9400360 | register) >>> 0);
   const matches = [];
   for (let at = 0x4c; at + 0x2a0 <= renderer.size; at += 4) {
-    // IsOptionDisallowed consumes the option Value. The separate Label loaded
-    // into X3/X6 becomes X1/X2 in both styled rows, before appending the suffix.
-    if (!calls(at, policy) || word(at - 0x4c) !== 0xa9400b61 ||
-        word(at - 0x40) !== 0xa9401b63 || word(at + 0x04) !== 0x370000c0 ||
-        word(at + 0x54) !== 0x54000de1) continue;
-    const focused = at + 0xfc, regular = at + 0x238;
-    if (!calls(focused, concat) || !calls(focused + 0x50, render) ||
-        word(focused - 0x24) !== 0xaa1f03e0 ||
-        ![1, 2, 3, 4].every((reg, i) => stackLoad(focused - 0x1c + i * 8, reg)) ||
-        !calls(regular, concat) || !calls(regular + 0x64, render) ||
-        word(regular - 0x1c) !== 0xaa0103e2 || word(regular - 8) !== 0xaa0003e1 ||
-        word(regular - 4) !== 0xaa1f03e0) continue;
+    // The policy receives Value. Both styled rows then pass the separately
+    // selected label as X1/X2 to concatstring2.
+    if (!calls(at, policy)) continue;
+    const splitStackLoad = (offset, register) => ((word(offset) & 0xffc003ff) >>> 0) === ((0xf94003e0 | register) >>> 0);
+    const updated = word(at - 0x3c) === 0xa9400b61 && word(at - 0x30) === 0xa9401b63 &&
+      word(at + 4) === 0x37000080 && word(at + 0x3c) === 0x54000f21;
+    const focused = at + (updated ? 0x104 : 0xfc), regular = at + (updated ? 0x240 : 0x238);
+    if (!updated && (word(at - 0x4c) !== 0xa9400b61 ||
+        word(at - 0x40) !== 0xa9401b63 || word(at + 4) !== 0x370000c0 ||
+        word(at + 0x54) !== 0x54000de1)) continue;
+    if (!calls(focused, concat) || !calls(focused + (updated ? 0x80 : 0x50), render) ||
+        !(updated
+          ? word(focused - 0x14) === 0xaa1f03e0 && [1,2,3,4].every((reg,i) => splitStackLoad(focused - 0x10 + i * 4,reg))
+          : word(focused - 0x24) === 0xaa1f03e0 && [1,2,3,4].every((reg,i) => stackLoad(focused - 0x1c + i * 8,reg))) ||
+        !calls(regular, concat) || !calls(regular + (updated ? 0x98 : 0x64), render) ||
+        word(regular - (updated ? 0x14 : 0x1c)) !== 0xaa0103e2 ||
+        word(regular - 8) !== 0xaa0003e1 || word(regular - 4) !== 0xaa1f03e0) continue;
     matches.push([focused, regular]);
   }
   if (matches.length !== 1) return [];
@@ -262,14 +292,73 @@ function findSettingOptionListSites(buffer, renderer, policy, concat, render) {
   });
 }
 
+function findGroupedSettingSummarySites(buffer, metadata, renderer) {
+  const concat = uniqueFunction(metadata, 'runtime.concatstring2');
+  const spaced = uniqueFunction(metadata, 'runtime.concatstring3');
+  if (!renderer || !concat || !spaced) return [];
+  const word = offset => buffer.readUInt32LE(renderer.fileOffset + offset);
+  const calls = (at, fn) => branchTarget(word(at), renderer.rva + at) === fn.rva;
+  const suffix = Buffer.from(' ›');
+  const matches = [];
+  for (let marker = 0xdc; marker + 16 <= renderer.size; marker += 4) {
+    const widthCall = marker - 0xcc, displayCall = marker + 12;
+    if (!calls(widthCall, spaced) || !calls(displayCall, concat) ||
+        word(widthCall - 16) !== 0xf97dc3e5 || word(widthCall - 12) !== 0xf97d63e6 ||
+        word(widthCall - 8) !== 0xaa1f03e0 || word(widthCall - 4) !== 0xf97db7e1 ||
+        word(marker - 8) !== 0xf97dd7e1 || word(marker - 4) !== 0xf97d7be2 ||
+        ((word(marker) & 0x9f00001f) >>> 0) !== 0x90000003 ||
+        ((word(marker + 4) & 0xffc003ff) >>> 0) !== 0x91000063 ||
+        stringLengthImmediate(word(marker + 8), 4) !== suffix.length) continue;
+    const address = pageAddress(word(marker), metadata.imageBase + renderer.rva + marker) + ((word(marker + 4) >>> 10) & 0xfff);
+    const source = fileOffsetFor(metadata, address, suffix.length);
+    if (!suffix.equals(buffer.subarray(source, source + suffix.length))) continue;
+    // Translate the collapsed group's value both before measuring the row
+    // and before rendering the same value with its disclosure marker.
+    matches.push([[widthCall - 12, 5, 6, widthCall - 16, widthCall + 4],
+      [marker - 4, 1, 2, marker - 8, displayCall + 4]]);
+  }
+  if (matches.length !== 1) return [];
+  return matches[0].map(([offset, pointerRegister, lengthRegister, start, end]) => ({
+    functionName:renderer.name, rva:renderer.rva + offset, fileOffset:renderer.fileOffset + offset,
+    word:word(offset), pointerRegister, lengthRegister, replayFirst:true, contextFileOffset:renderer.fileOffset + start,
+    originalContext:Buffer.from(buffer.subarray(renderer.fileOffset + start, renderer.fileOffset + end)),
+  }));
+}
+
+// Newer settings render the warning and the hint as separate styled lines.
+function findSettingSummaryHintSites(buffer, metadata, name) {
+  const summary = uniqueFunction(metadata, name);
+  const wrap = uniqueFunction(metadata,'google3/third_party/jetski/cli/model/model.wrapStyledLines');
+  if (!summary || !wrap) return [];
+  const word = offset => buffer.readUInt32LE(summary.fileOffset + offset);
+  return [
+    [0xaa0103e2,0xaa0003e1,0xf94157e0],
+    [0xaa0403e0,0xaa0603e1,0xaa0703e2],
+  ].flatMap(layout => {
+    const matches = [];
+    for (let call = 12; call + 4 <= summary.size; call += 4) {
+      if (branchTarget(word(call),summary.rva + call) !== wrap.rva ||
+          !layout.every((expected,index) => word(call - 12 + index * 4) === expected)) continue;
+      const offset = call - 4, fileOffset = summary.fileOffset + offset;
+      matches.push({functionName:name,rva:summary.rva + offset,fileOffset,word:word(offset),
+        pointerRegister:0,lengthRegister:1,replayFirst:true,contextFileOffset:fileOffset - 8,
+        originalContext:Buffer.from(buffer.subarray(fileOffset - 8,fileOffset + 8))});
+    }
+    return matches.length === 1 ? matches : [];
+  });
+}
+
 /** Translate recognized options and system hints, keeping IDs and custom text. */
 export function collectCliSettingsDisplayStrings(buffer, dictionary, metadata = inspectNativeBinary(buffer)) {
   const name = 'google3/third_party/jetski/cli/model/model.SettingsModel.renderFieldLines';
   const hintName = 'google3/third_party/jetski/cli/model/model.SettingsModel.wrapHint';
+  const summaryName = 'google3/third_party/jetski/cli/model/model.SettingsModel.summaryLines';
   const renderer = uniqueFunction(metadata, name), policy = uniqueFunction(metadata, settingOptionPolicy);
   const optionSite = findSettingOptionSite(buffer, renderer, uniqueFunction(metadata, 'runtime.memequal'));
   const listSites = findSettingOptionListSites(buffer, renderer, policy,
     uniqueFunction(metadata, 'runtime.concatstring2'), uniqueFunction(metadata, renderName));
+  const grouped = uniqueFunction(metadata, 'google3/third_party/jetski/cli/model/model.settingGroups');
+  const groupSites = grouped ? findGroupedSettingSummarySites(buffer, metadata, renderer) : [];
 
   // The hint helper receives the selected field's system text in X0/X1.
   const hint = uniqueFunction(metadata, hintName);
@@ -279,7 +368,8 @@ export function collectCliSettingsDisplayStrings(buffer, dictionary, metadata = 
   const hintSite = hintMatches && {rva:hint.rva,fileOffset:hint.fileOffset,word:hintWords[0],
     pointerRegister:0,lengthRegister:1,contextFileOffset:hint.fileOffset,
     originalContext:Buffer.from(buffer.subarray(hint.fileOffset,hint.fileOffset + hintWords.length * 4))};
-  const sites = [optionSite, ...listSites, hintSite].filter(Boolean);
+  const hintSites = hintSite ? [hintSite] : findSettingSummaryHintSites(buffer,metadata,summaryName);
+  const sites = [optionSite, ...listSites, ...groupSites, ...hintSites].filter(Boolean);
   if (!sites.length) throw new CliCompatibilityError('CLI 设置枚举和动态提示显示入口已变化');
 
   const strings = dictionary?.strings ?? dictionary;
@@ -287,8 +377,9 @@ export function collectCliSettingsDisplayStrings(buffer, dictionary, metadata = 
   const entries = [], missing = [], unsupported = [];
   if (!optionSite && listSites.length) unsupported.push('设置选项');
   if (policy && !listSites.length) unsupported.push('设置选项列表');
+  if (grouped && !groupSites.length) unsupported.push('设置分组摘要');
   for (const [site, role, functionName, phrases] of [
-    [optionSite || listSites.length, '设置选项', name, settingDisplayValues], [hintSite, '设置提示', hintName, dynamicSettingHints],
+    [optionSite || listSites.length, '设置选项', name, settingDisplayValues], [hintSites.length, '设置提示', hintSite ? hintName : summaryName, dynamicSettingHints],
   ]) {
     if (!site) { unsupported.push(role); continue; }
     for (const original of phrases) {

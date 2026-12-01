@@ -64,6 +64,10 @@ const switchedModels = {
 };
 
 export const cliSwarmToolLiteralProfiles = [
+  // The coordinator repeats open_board verbatim to the user. The terminal
+  // and linked-board variants are separate return values of the same method.
+  display(manage('boardRef'), 'Run /swarm board (default shortcut alt+s) to open the live board.'),
+  display(manage('boardRef'), '[Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)'),
   format('remoteKillRenderInfo', '%d worker(s)'),
   action('remoteKillRenderInfo', 'Killed', 12),
   ...['addRenderInfo', 'killRenderInfo'].flatMap(name => [

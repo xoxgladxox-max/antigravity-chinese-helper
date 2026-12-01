@@ -21,6 +21,15 @@ const remoteLaunchMessages = ['--remote-agent', '--remote-control'].map(flag => 
 export const flagUsageLiterals = [
   ...remoteLaunchMessages,
   ...[
+    ['main.main', 2, 'Error: --input-format %s requires --output-format %s\n', 'fmt.Fprintf'],
+    ['main.main', 2, 'Error: --input-format %s reads prompts from stdin, so a prompt given on the command line would be ignored\n', 'fmt.Fprintf'],
+    ['main.main', 2, 'Error: unknown --input-format %q (want %s or %s)\n', 'fmt.Fprintf'],
+    ['main.main', 2, 'Error: invalid --json-schema: %v\n', 'fmt.Fprintf'],
+    ['main.main', 2, 'Error: %v\n', 'fmt.Fprintf'],
+    ['main.parseSessionSettings', 0, '--settings must be a JSON object of settings.json keys: %v', 'fmt.errorf'],
+  ].map(([name, register, text, callee]) => ({name, optional:true, resolve:relocateStatusLiteralGroup,
+    literals:[[0,8,register,register + 1,text,undefined,'cli-help:']], verifiedCalls:[[24,callee]]})),
+  ...[
     [flags + 'Parse', 1, 'flags provided but not defined:%s'],
     ...['bad flag syntax: %s', 'invalid boolean value %q for  -%s: %v', 'invalid boolean flag %s: %v',
       'invalid value %q for flag -%s: %v', 'flag needs an argument: -%s'].map(text => [flags + 'parseOne', 1, text]),

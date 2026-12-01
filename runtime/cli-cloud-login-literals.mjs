@@ -30,6 +30,8 @@ export const cloudLoginLiteralProfiles = [
   literal('renderSelfAssignLicenseMenu', 'No license available for this project and location. Contact your administrator to setup Gemini Enterprise for this project.', 0),
   literal('renderWIFInput', 'SSO Endpoint:\n\n', 1, 2, -16),
   literal('renderWIFInput', 'Enter the SSO URL provided by your IT admin to connect your work account', 3),
+  // An empty SSO input stores its error string before the editor resets.
+  literal('Update', 'Please enter an SSO Endpoint (Workforce Identity Provider), or press Esc to step back.', 1, 1, -0x28),
   literal('renderProjectInput', 'Your %s use will be associated with provided project.', 0, 1, 8, 28),
   literal('renderProjectInput', ' Make sure you trust the project ID before proceeding. Account activity and data may be logged by your organization.', 3),
   literal('renderProjectInput', 'Provide Google Cloud project:\n', 1, 2, -44),

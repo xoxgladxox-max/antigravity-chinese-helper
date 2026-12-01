@@ -8,16 +8,16 @@ import { collectCliLocalizationPatches, applyCliLocalizationPatches, collectCliD
 import { collectCliStatusLocalizationPatches, applyCliStatusLocalizationPatches, collectCliUsageDisplayStrings, collectCliSummaryNounDisplayStrings } from './cli-status-localization.mjs';
 import { collectCliDisplayStrings, applyCliDisplayStrings, collectCliSettingsDisplayStrings, applyCliContentDisplayStrings } from './cli-display.mjs';
 import { collectNativeTitlePatch, applyNativeTitlePatch } from './native-title.mjs';
-import { collectCliNoticeDisplayStrings, applyCliNoticeDisplayStrings } from './cli-notice-localization.mjs';
+import { collectCliErrorDisplayStrings, collectCliNoticeDisplayStrings, applyCliNoticeDisplayStrings } from './cli-notice-localization.mjs';
 import { collectCliFeedbackDisplayStrings, collectCliUiLiterals, collectCliUnavailableMessageStrings } from './cli-ui-literals.mjs';
 import { collectCliFooterActionDisplayStrings, collectCliNavigationLocalization } from './cli-navigation-localization.mjs';
 import { collectCliModelFeatureDisplayStrings, collectCliModelEffortDisplayStrings, collectCliModelVariantDisplayStrings } from './cli-model-literals.mjs';
 import { collectCliPluginDescriptionStrings } from './cli-panel-literals.mjs';
 import { collectCliSubagentStatusDisplayStrings } from './cli-subagent-literals.mjs';
-import { collectCliSwarmDescriptionStrings, collectCliSwarmStateDisplayStrings } from './cli-swarm-localization.mjs';
+import { collectCliSkillAndSwarmDescriptionStrings, collectCliSwarmStateDisplayStrings } from './cli-swarm-localization.mjs';
 import { collectCliMainContextPatch, applyCliMainContextPatch } from './cli-context.mjs';
-import { collectCliReleaseNotes } from './cli-release-notes.mjs';
-import { collectCliPlanModeToolLabels } from './cli-tool-status-profiles.mjs';
+import { collectCliReleaseNotes, inspectCliChangelogStorage } from './cli-release-notes.mjs';
+import { collectCliBtwToolLabels, collectCliPlanModeToolLabels } from './cli-tool-status-profiles.mjs';
 
 const aligned = size => Math.ceil(size / 16) * 16;
 const lookupFeatures = [
@@ -28,7 +28,9 @@ const lookupFeatures = [
   ['额度显示', collectCliUsageDisplayStrings, applyCliContentDisplayStrings],
   ['工具摘要', collectCliSummaryNounDisplayStrings, applyCliDisplayStrings],
   ['规划模式工具标签', collectCliPlanModeToolLabels, applyCliContentDisplayStrings],
+  ['临时问题工具标签', collectCliBtwToolLabels, applyCliContentDisplayStrings],
   ['系统公告', collectCliNoticeDisplayStrings, applyCliNoticeDisplayStrings],
+  ['终端错误提示', collectCliErrorDisplayStrings, applyCliContentDisplayStrings],
   ['更新说明', collectCliReleaseNotes, applyCliContentDisplayStrings],
   ['模型思考档位', collectCliModelEffortDisplayStrings, applyCliContentDisplayStrings],
   ['编排器模型', collectCliModelVariantDisplayStrings, applyCliDisplayStrings],
@@ -38,13 +40,17 @@ const lookupFeatures = [
   ['插件说明', collectCliPluginDescriptionStrings, applyCliContentDisplayStrings],
   ['子代理状态', collectCliSubagentStatusDisplayStrings, applyCliContentDisplayStrings],
   ['协作群状态', collectCliSwarmStateDisplayStrings, applyCliContentDisplayStrings],
-  ['协作群命令说明', collectCliSwarmDescriptionStrings, applyCliContentDisplayStrings],
+  ['内置技能与协作群说明', collectCliSkillAndSwarmDescriptionStrings, applyCliContentDisplayStrings],
   ['命令提示', collectCliUnavailableMessageStrings, applyCliContentDisplayStrings],
 ];
 
-/** Collection and diagnostics use the same native sites, dictionary and reachability rules. */
-export function collectCliBuildPlan(original, dictionary, {contextOverridesEnabled = false} = {}) {
-  const metadata = inspectNativeBinary(original), tail = inspectNativeTextTail(original);
+function cliDisplayStorage(original, metadata, contextOverridesEnabled) {
+  const changelog = inspectCliChangelogStorage(original, metadata);
+  if (changelog) {
+    const {codeAddress, codeFileOffset, capacity} = changelog;
+    return {codeAddress, codeFileOffset, capacity, changelog};
+  }
+  const tail = inspectNativeTextTail(original);
   // The existing budget slot starts with 32 bytes of state and at least one instruction.
   // In development builds the native emitter determines the exact size for this Go layout.
   const codeBytes = contextOverridesEnabled ? backendHook.emitStubs({base:metadata.imageBase,
@@ -52,7 +58,13 @@ export function collectCliBuildPlan(original, dictionary, {contextOverridesEnabl
     layout:deriveBackendLayout(original, parseBackendMetadata(original))}).code.length : 4;
   const budgetSize = aligned(tail.codeRva - tail.rva + codeBytes), capacity = tail.size - budgetSize;
   if (capacity < 16 || capacity % 16 !== 0) throw new CliCompatibilityError('当前 CLI 缺少可用的显示代码空间');
-  const codeSpace = {codeAddress:metadata.imageBase + tail.rva + budgetSize, capacity};
+  return {codeAddress:metadata.imageBase + tail.rva + budgetSize, codeFileOffset:tail.rva + budgetSize, capacity};
+}
+
+/** Collection and diagnostics use the same native sites, dictionary and reachability rules. */
+export function collectCliBuildPlan(original, dictionary, {contextOverridesEnabled = false} = {}) {
+  const metadata = inspectNativeBinary(original);
+  const codeSpace = cliDisplayStorage(original, metadata, contextOverridesEnabled);
   const unsupported = [], missing = [];
   function collect(feature, collector, ...options) {
     try {
@@ -120,6 +132,7 @@ export function buildLocalizedCli(original, translations, {mainTokens, contextOv
       add(entry.translated);
     }
   }
+  if (codeSpace.changelog) add(codeSpace.changelog.original);
   if (title) add(title.value);
   if (main) add(main.value);
   let resourceSize = aligned(size);
@@ -127,18 +140,26 @@ export function buildLocalizedCli(original, translations, {mainTokens, contextOv
     lookup.tableOffset = resourceSize;
     resourceSize += lookup.plan.entries.length * 16;
   }
-  const resources = appendNativeResources(original, Buffer.concat([...chunks, Buffer.alloc(resourceSize - size)]), {reserveBudgetHeader:true});
+  const reserveBudgetHeader = contextOverridesEnabled || !codeSpace.changelog;
+  const resources = appendNativeResources(original, Buffer.concat([...chunks, Buffer.alloc(resourceSize - size)]), {reserveBudgetHeader});
   const {binary} = resources;
   const addressOf = bytes => resources.address + strings.get(bytes.toString('utf8'));
   applyCliLocalizationPatches(binary, base, addressOf);
   if (title) applyNativeTitlePatch(binary, title, resources.address + strings.get(title.value));
   if (main) applyCliMainContextPatch(binary, main, resources.address + strings.get(main.value));
-  const slot = reserveBackendBudget(binary, {trailingBytes:codeSpace.capacity});
-  const codeStart = slot.rva + slot.size;
-  if (metadata.imageBase + codeStart !== codeSpace.codeAddress) throw new Error('CLI 显示代码区与准备的位置不符');
+  if (codeSpace.changelog) {
+    // Keep the original Markdown, byte length and dyld rebase location. Only
+    // the storage moves; the standalone CLI and the TUI still read the same resource.
+    const {headerFileOffset, original:markdown} = codeSpace.changelog;
+    binary.writeBigUInt64LE(BigInt(resources.address + strings.get(markdown)), headerFileOffset);
+    if (contextOverridesEnabled) reserveBackendBudget(binary);
+  } else {
+    const slot = reserveBackendBudget(binary, {trailingBytes:codeSpace.capacity});
+    if (slot.rva + slot.size !== codeSpace.codeFileOffset) throw new Error('CLI 显示代码区与准备的位置不符');
+  }
   let offset = 0;
   function placement() {
-    return {codeAddress:codeSpace.codeAddress + offset, codeFileOffset:codeStart + offset, capacity:codeSpace.capacity - offset, allocateString:addressOf};
+    return {codeAddress:codeSpace.codeAddress + offset, codeFileOffset:codeSpace.codeFileOffset + offset, capacity:codeSpace.capacity - offset, allocateString:addressOf};
   }
   offset += aligned(applyCliStatusLocalizationPatches(binary, status, addressOf, placement()).codeBytes);
   for (const lookup of lookups) {

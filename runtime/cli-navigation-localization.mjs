@@ -12,6 +12,7 @@ const displayFields = [
   [cli + 'render/render.HintNavigate', ['Navigate'], 2, 3, 'return'],
 ];
 const trustOptions = ['Yes, I trust this folder', 'No, exit'];
+const emptySettings = ['  No matching settings found.', "  Your global remote settings haven't loaded yet."];
 const masked = (word, mask, value) => ((word & mask) >>> 0) === (value >>> 0);
 
 function addressAt(buffer, fn, index, imageBase, register) {
@@ -86,7 +87,33 @@ export function collectCliNavigationLocalization(buffer, dictionary, metadata, c
       found.add(original);
       add(literal(fn, i, pointer, i + 8, length, original, i + end));
     }
+    if (role === 'field' && !found.has('Clear Search/Exit')) {
+      const keyHint = find(cli + 'layout/layout.KeyHint');
+      const label = 'Clear Search/Exit';
+      for (let i = 4; fn && keyHint && i + 12 <= fn.size; i += 4) {
+        const word = at => buffer.readUInt32LE(fn.fileOffset + at);
+        const address = addressAt(buffer, fn, i, imageBase, 1);
+        const original = originalAt(address, stringLengthImmediate(word(i - 4), 0), lengths);
+        const jump = word(i + 8);
+        if (original !== label || jump >>> 26 !== 5) continue;
+        const join = i + 8 + (jump << 6 >> 6) * 4;
+        const format = join + 0x60;
+        // Group-aware hints choose the escape action before constructing KeyHint.
+        if (join <= i || format + 4 > fn.size || word(join + 0x2c) !== 0xa9000361 ||
+            callTarget(word(format), fn.rva + format) !== keyHint.rva) continue;
+        found.add(label);
+        add(literal(fn, i, 1, i - 4, 0, label, i + 12));
+      }
+    }
     for (const label of labels) if (!found.has(label)) unsupported.push(label);
+  }
+  const settingsView = find(model + 'SettingsModel.View');
+  const emptySettingsLengths = emptySettings.map(text => Buffer.byteLength(text));
+  for (let i = 4; settingsView && i + 8 <= settingsView.size; i += 4) {
+    const length = stringLengthImmediate(buffer.readUInt32LE(settingsView.fileOffset + i - 4), 0);
+    const address = addressAt(buffer, settingsView, i, imageBase, 1);
+    const original = originalAt(address, length, emptySettingsLengths);
+    if (emptySettings.includes(original)) add(literal(settingsView, i, 1, i - 4, 0, original, i + 8));
   }
   // The Help page appends the provider's display name to its []string.
   // Match this display-only assignment, leaving the sign-in method ID intact.
@@ -133,8 +160,9 @@ export function collectCliNavigationLocalization(buffer, dictionary, metadata, c
 }
 
 const footerLabels = [
-  'Navigate', 'Select', 'Select / Toggle', 'Change', 'Toggle', 'Switch View', 'Switch view', 'Effort', 'Go Back',
-  'Close', 'Clear Search/Exit', 'Confirm', 'Complete', 'Back', 'Exit', 'Cancel', 'Search', 'Scroll', 'Page',
+  'Navigate', 'Select', 'Select / Toggle', 'Change', 'Toggle', 'Switch View', 'Switch view', 'Go Back',
+  'Effort', 'Planner', 'Executor',
+  'Close', 'Clear Search/Exit', 'Clear Search/Back', 'Confirm', 'Complete', 'Back', 'Exit', 'Cancel', 'Search', 'Scroll', 'Page',
   'Page up', 'Page down', 'Top', 'Bottom', 'Refresh', 'View output', 'Next', 'Previous', 'Save',
   'Kill Task', 'Remove Task From List',
   'Kill Active Subagent', 'Switch Tab', 'Go back / Clear search', 'Cycle Tabs', 'Expand Details',
@@ -145,6 +173,7 @@ const footerLabels = [
   'Confirm Sign Out', 'Confirm Uninstall', 'Collapse Shelf', 'Expand Shelf', 'Prev/Next Shelf',
   'New Project', 'Clear Search', 'Clear Filter', 'Create', 'Switch', 'Add', 'Remove',
   'Expand', 'Collapse', 'Add Link', 'Add File', 'Add Folder', 'Deselect', 'Cancel Project', 'Discard', 'Keep Editing',
+  'preview', 'open in editor',
 ];
 
 // IDA: Column.renderKeyboardHints iterates the key and action pairs in its

@@ -7,6 +7,10 @@ import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
 export function resolveTaskStatusProfile(buffer, metadata, profile) {
   const isTool = profile.name.endsWith('.toolStepInfo');
   const isDetail = profile.name.endsWith('.TaskDetailModel.buildTaskDetailLines');
+  if (isDetail && !metadata.functions.has(profile.name)) {
+    // Since 1.5.14 Go stores this method on the pointer receiver.
+    profile = {...profile, name:profile.name.replace('.TaskDetailModel.', '.(*TaskDetailModel).')};
+  }
   if (!isTool && !isDetail) return relocateStatusLiteralGroup(buffer, metadata, profile);
 
   const split = isTool ? 1 : 2;

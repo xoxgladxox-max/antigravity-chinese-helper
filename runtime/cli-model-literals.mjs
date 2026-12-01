@@ -1,3 +1,4 @@
+import { collectOrchestratorEffortSites } from './cli-orchestrator-literals.mjs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
 import { fileOffsetFor, pageAddress } from './native-strings.mjs';
@@ -40,6 +41,54 @@ export const modelLiteralProfiles = [
   ], verifiedCalls:[[0xa34,style + 'Width'],[0xab4,style + 'Style.Render']]},
 ].map(profile => ({...profile, resolve:relocateStatusLiteralGroup}));
 
+// The two-role picker adds a display label and a position counter in its compact
+// and expanded layouts. Keep the selector's search keys and stored IDs in English.
+const orchestratorPicker = model + 'renderOrchestratorRow';
+const selection = model + 'SelectorModel.selectRow.func1';
+modelLiteralProfiles.push({name:selection,optional:true,occurrences:2,resolve:relocateStatusLiteralGroup,
+  literals:[[0,8,0,1,'Model set to %s: %s',24]]});
+const detail = model + 'SelectorModel.renderOrchestratorDetail';
+for (const [name, literals, verifiedCalls] of [
+  [detail, [[0,-4,2,1,'Orchestrator'],[0x32c,0x328,5,1,'Orchestrator']]],
+  [orchestratorPicker, [[0,-4,9,10,'Orchestrator']]],
+  [detail, [[0,8,0,1,'%d of %d',28]]],
+  [orchestratorPicker, [[0,8,0,1,'%d of %d',28]]],
+  [model + 'StatusLineModel.modelDisplayWithBadge', [[0,-16,1,2,'Orchestrator · ']], [[8,'runtime.concatstring2']]],
+  [selection, [[0,8,0,1,'Model set to %s: %s plans, %s executes',24]]],
+  [selection, [[0,8,0,1,"Model set to %s; couldn't save its planner and executor, so the previous ones stay: %v",24]]],
+]) {
+  modelLiteralProfiles.push({name, optional:true, literals, verifiedCalls,
+    resolve:(buffer, metadata, profile) => metadata.functions.has(orchestratorPicker)
+      ? relocateStatusLiteralGroup(buffer, metadata, profile) : {...profile, literals:[], verifiedCalls:[]}});
+}
+
+// These mode captions are display copies; the selected mode stays an enum.
+const modeRow = model + 'renderOrchestratorModeRow';
+const modeRender = style + 'Style.Render';
+for (const [name, literals, verifiedCalls, guards] of [
+  [modeRow, [[0,8,0,1,'Mode']], [[0x10,model + 'padRight']]],
+  [modeRow, [[0,8,3,4,'Default (Gemini Pro)']], [[0x58,modeRender]]],
+  [modeRow, [[0,8,3,4,'[Custom]']], [[0x58,modeRender]]],
+  [modeRow, [[0,8,3,4,'[Default (Gemini Pro)]']], [[0x58,modeRender]]],
+  [modeRow, [[0,8,3,4,'Custom']], [[0x58,modeRender]]],
+  [modeRow, [[0,-12,4,3,'Custom'],[8,-8,5,4,'Default (Gemini Pro)']], [], [[-4,0x9a841063],[16,0x9a851084]]],
+  [model + 'StatusLineModel.modelDisplayWithBadge', [[0,8,3,4,'Orchestrator · Default (Gemini Pro)']], [[0x50,modeRender]]],
+]) {
+  modelLiteralProfiles.push({name, literals, verifiedCalls, guards, optional:true,
+    resolve:(buffer, metadata, profile) => metadata.functions.has(modeRow)
+      ? relocateStatusLiteralGroup(buffer, metadata, profile) : {...profile,literals:[],verifiedCalls:[],guards:[]}});
+}
+
+// The context override is rendered separately from the model name and ID.
+modelLiteralProfiles.push(
+  {name:model + 'SelectorModel.renderContextOverride', optional:true, resolve:relocateStatusLiteralGroup,
+    literals:[[0,8,3,4,'Context']], verifiedCalls:[[0x50,modeRender]]},
+  {name:model + 'overrideNote', optional:true, resolve:relocateStatusLiteralGroup,
+    literals:[[0,-16,1,2,'overridden by AGY_CLI_AUTO_COMPACT_OVERRIDE=']], verifiedCalls:[[8,'runtime.concatstring2']]},
+  {name:model + 'exitModelPicker', optional:true, resolve:relocateStatusLiteralGroup,
+    literals:[[0,8,1,2,'Exited /model command']], guards:[[12,0xa9010801]]},
+);
+
 const variantCaptions = [['Orchestrator','model-mode:Orchestrator'], ['Planner','cli-ui:Planner']];
 
 function orchestratorCaptions(buffer, metadata) {
@@ -78,7 +127,7 @@ function orchestratorCaptions(buffer, metadata) {
 export function collectCliModelVariantDisplayStrings(buffer, dictionary, metadata) {
   const sites = [], unsupported = [];
   for (const [method, callee, guards, callIndex, index, pointerRegister, lengthRegister, replayFirst] of [
-    ['nameColumnWidth', style + 'Width', [0xaa0303e0, 0xaa0403e1, null, 0xf940d3e2], 2, 1, 0, 1, true],
+    ['nameColumnWidth', style + 'Width', [0xaa0403e1, null, 0xf940d3e2], 1, 0, 0, 1, true],
     ['SelectorModel.renderRow', model + 'padRight',
       [0xaa0403e1, 0xaa0303e2, null, 0x912723fb, 0x91402f7b, 0xa9000760], 2, 1, 0, 1, false],
     ['SelectorModel.renderVariantChip', style + 'Style.Render',
@@ -91,7 +140,16 @@ export function collectCliModelVariantDisplayStrings(buffer, dictionary, metadat
     if (fn && consumer && !metadata.ambiguousFunctions?.has(name) && !metadata.ambiguousFunctions?.has(callee)) {
       const word = offset => buffer.readUInt32LE(fn.fileOffset + offset);
       for (let start = 0; start + 4 * Math.max(callIndex + 1, guards.length) <= fn.size; start += 4) {
-        if (!guards.every((expected, i) => expected === null || word(start + 4 * i) === expected)) continue;
+        // Frame offsets vary with Go's stack allocation. Match ADD/LDR base,
+        // destination and shift, leaving just the displacement unconstrained.
+        if (!guards.every((expected, i) => {
+          if (expected === null) return true;
+          const actual = word(start + 4 * i);
+          if (method === 'nameColumnWidth' && i === 0) return actual === expected || actual === 0xaa0303e1;
+          const variableFrame = (expected >>> 24 === 0x91 && expected !== 0x910023e3) ||
+            (method === 'nameColumnWidth' && i === 2);
+          return variableFrame ? (actual & 0xffc003ff) === (expected & 0xffc003ff) : actual === expected;
+        })) continue;
         const call = start + 4 * callIndex, instruction = word(call);
         if (instruction >>> 26 !== 0x25 || fn.rva + call + (instruction << 6 >> 6) * 4 !== consumer.rva) continue;
         const offset = start + 4 * index, fileOffset = fn.fileOffset + offset, contextFileOffset = fn.fileOffset + start;
@@ -209,5 +267,6 @@ export function collectCliModelEffortDisplayStrings(buffer, dictionary, metadata
     if (typeof translated === 'string' && translated) entries.push({original, translated, sourceLength:Buffer.byteLength(original)});
     else missing.push({original, functionName:render.name});
   }
+  sites.push(...collectOrchestratorEffortSites(buffer, metadata));
   return {imageBase:metadata.imageBase, entries, missing, sites, matchContent:true, requireAllSites:true};
 }

@@ -83,6 +83,39 @@ test('settings display loads follow the shared label when the renderer layout mo
   assert.throws(() => collectCliDisplayLabels(buffer, dictionary, metadata), CliCompatibilityError);
 });
 
+test('grouped settings keep their search identity and translate the selected row label', () => {
+  const f = fixture(), {buffer, metadata, dictionary} = f;
+  const prefix = 'google3/third_party/jetski/cli/model/model.';
+  const groups = prefix + 'settingGroups';
+  metadata.functions.set(groups, {name:groups, rva:0x3100, fileOffset:0x3100, size:16});
+  metadata.functions.get(prefix + 'settingFields.func1').size = 48;
+  buffer.writeUInt32LE(0xd2800878, 0x10c); // 67 copies of 64 bytes plus the 32-byte tail.
+  buffer.writeUInt32LE(0xad404430, 0x128);
+  buffer.writeUInt32LE(0xad004410, 0x12c);
+  const start = 0x1300;
+  [0x9127c3fb,0x91403f7b,0xa9401363,0x912743fb,0x91403f7b,0xa9401b65,0x914023fb,0xf97cdf67,
+    0xb4000087,0xb4000064,0xaa0403e6,0xaa0303e5,0x91401ffb,0x397ea367,0x36002407]
+    .forEach((word, index) => buffer.writeUInt32LE(word, start + index * 4));
+  const put = (delta, offset, text) => {
+    buffer.write(text, offset);
+    buffer.writeBigUInt64LE(BigInt(metadata.imageBase + offset), 0x5000 + delta);
+    buffer.writeBigUInt64LE(BigInt(text.length), 0x5008 + delta);
+  };
+  buffer.fill(0, 0x5000, 0x5000 + 20 * 216);
+  put(0, 0x7000, 'Editor Mode');
+  put(16, 0x7000, 'Editor Mode');
+  put(32, 0x7200, 'Mode');
+  put(64, 0x7300, 'Editor hint');
+  Object.assign(dictionary.strings, {'cli-ui:Mode':'模式','cli-ui:Editor hint':'编辑说明'});
+  const before = Buffer.from(buffer.subarray(0x5000, 0x5000 + 216));
+  const {plan} = install(f);
+  assert.deepEqual(plan.entries.map(({original}) => original), ['Editor Mode','Mode']);
+  assert.deepEqual(plan.sites.map(site => [site.fileOffset,site.pointerRegister,site.lengthRegister]), [[start + 48,5,6]]);
+  assert.ok(before.equals(buffer.subarray(0x5000, 0x5000 + 216)));
+  const hints = collectCliLocalizationPatches(buffer, dictionary, metadata);
+  assert.deepEqual(hints.patches.map(({fileOffset,translated}) => [fileOffset,translated]), [[0x5040,'编辑说明']]);
+});
+
 test('verified command descriptions survive other incompatible fixed text sources', () => {
   const {buffer, dictionary, metadata} = fixture();
   const commandPrefix = 'google3/third_party/jetski/cli/commands/commands.';
@@ -154,7 +187,9 @@ test('settings sources include the live array tail and external singleton for la
   const partial = collectCliLocalizationPatches(buffer, dictionary, metadata);
   assert.deepEqual(partial.patches.map(patch => patch.original), ['Use AI credits after quota']);
   assert.deepEqual(partial.unsupported, [live.name]);
-  assert.throws(() => collectCliDisplayLabels(buffer, dictionary, metadata), /settings table copy changed/);
+  const partialLabels = collectCliDisplayLabels(buffer, dictionary, metadata);
+  assert.deepEqual(partialLabels.entries.map(label => label.original), ['Editor','Editor Mode','Use AI Credits']);
+  assert.deepEqual(partialLabels.unsupported, [live.name]);
 });
 
 test('changed display loads and callees are rejected before writing native code', () => {

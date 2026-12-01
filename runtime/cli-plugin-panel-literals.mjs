@@ -1,4 +1,4 @@
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 
 const model = 'google3/third_party/jetski/cli/model/model.';
 const detail = model + 'renderDetailFieldBudget';
@@ -39,7 +39,7 @@ export const cliPluginPanelLiteralProfiles = [
     ['PluginsModel.renderSignInStatus', '✓ signed in to %s'],
     ['PluginsModel.handleSignedOut', 'Signed out of %s'],
     ['(*PluginsModel).updateLocalDirStatus', '✓ plugin.json found: %s (installed — press Enter to update)'],
-    ['pluginPanelHeader.render', '(Error: %v)'],
+    ['pluginPanelHeader.render', '(Error: %v)', '  (%s to cycle)'],
     ['PluginsModel.KeyboardHints', 'Show %d More'],
     ['PluginsModel.Update',
       '%q updated from local directory',
@@ -88,10 +88,7 @@ export const cliPluginPanelLiteralProfiles = [
   displayed('McpAuthModel.View', ' Completing authentication...', 5, 'runtime.concatstring3', 24),
   displayed('NewMcpAuthModel', 'authorization code...', 0),
   displayed('MCPModel.renderItem', 'Tools: ', 1, 'runtime.concatstring2', 28),
-  group('MCPModel.renderItem', [
-    [0x42c, 0x428, 3, 2, '(error)'],
-    [0xc68, 0xc64, 2, 1, '(error)'],
-  ]),
+  ...[3, 2].map(pointer => group('MCPModel.renderItem', [[0, -4, pointer, pointer - 1, '(error)']])),
   // Status captions are composed before the MCP panel renders each row.
   // The server's actual error and the available tool names are separate values.
   group('statusDetail', [
@@ -124,12 +121,12 @@ export const cliPluginPanelLiteralProfiles = [
     [0, -12, 3, 3, 'Open this URL in your local browser to sign in:'],
     [8, -8, 4, 4, "Your browser should open automatically. If it doesn't, open this URL:"],
   ])),
-  group('(*pluginSignIn).render', [
-    [0, 8, 0, 1, 'Then paste the authorization code from the page:'],
-    [0x68, 0x70, 1, 2, 'authorization code...'],
-    [0x3cc, 0x3d4, 0, 1, 'Then paste the authorization code from the page:'],
-    [0x434, 0x43c, 1, 2, 'authorization code...'],
-  ], [[20, signInText], [0x3e0, signInText]]),
+  ...[
+    ['Then paste the authorization code from the page:', 0, signInText],
+    ['authorization code...', 1, model + '(*pluginSignIn).inputLine'],
+  ].map(([text, pointer, consumer]) => ({
+    ...displayed('(*pluginSignIn).render', text, pointer, consumer, 20), occurrences:2,
+  })),
   group('(*pluginSignIn).render', [
     [0, -8, 5, 3, 'username:password'], [8, -4, 6, 4, 'Enter your username and password:'],
     [28, 20, 5, 3, 'API key...'], [36, 24, 6, 4, 'Paste your API key:'],
@@ -159,10 +156,13 @@ export const cliPluginPanelLiteralProfiles = [
   })),
   displayed('PluginsModel.renderExpandedDetailsDiscover', 'loading...', 6, detail, 20),
   // Both focus states select one caption from these three actions.
-  ...[2, 1].map(pointer => group('PluginsModel.renderExpandedDetailsInstalled', [
+  ...[2, 1].map(pointer => ({...group('PluginsModel.renderExpandedDetailsInstalled', [
     [0, -4, pointer, pointer - 1, 'Sign in...'], [24, 20, pointer, pointer - 1, 'Sign out...'],
     [40, 36, pointer, pointer - 1, 'Configure MCP servers...'],
-  ], [[124, render]])),
+  ], [[124, render]]), resolve:(buffer, metadata, profile) => relocateStatusLiteralLayouts(buffer,metadata,{
+    ...profile, layouts:[{literals:profile.literals,verifiedCalls:profile.verifiedCalls},
+      {literals:profile.literals,verifiedCalls:[[196,render]]}],
+  })})),
 
   // Go emits an inline fallback for static errors as well as fmt.Errorf.
   // The two copies belong to the same error message in either path.

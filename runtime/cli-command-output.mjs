@@ -3,9 +3,33 @@ import { pipeline } from 'node:stream/promises';
 import { localizeCliReleaseNoteLine } from './cli-release-notes.mjs';
 import { localizeCliNativeHelp } from './cli-native-help.mjs';
 
+// Plain-text /changelog prints Markdown. JSON and streamed prompts keep the
+// native path, including when slash command expansion is disabled.
+function isChangelogPrint(args, valueFlags) {
+  let prompt, output = 'text', input = 'text', slashDisabled = false;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (!arg.startsWith('-') || arg === '--') return false;
+    const equal = arg.indexOf('=');
+    const flag = equal < 0 ? arg : arg.slice(0,equal);
+    const inline = equal < 0 ? undefined : arg.slice(equal + 1);
+    if (flag === '--disable-slash-commands') slashDisabled = !['0','f','F','false','False','FALSE'].includes(inline);
+    if (['-p','--print','--prompt','--output-format','--input-format'].includes(flag)) {
+      const value = inline ?? args[++index];
+      if (flag === '--output-format') output = value;
+      else if (flag === '--input-format') input = value;
+      else prompt = value;
+    } else if (inline === undefined && valueFlags.has(flag)) {
+      index++;
+    }
+  }
+  return !slashDisabled && input === 'text' && output === 'text' && prompt === '/changelog';
+}
+
 // Only native administration commands are routed here. Plugin JSON keeps the
 // original executable and both streams, even during a CLI compatibility rebuild.
 export function cliOutputCommand(args, valueFlags = new Set()) {
+  if (isChangelogPrint(args, valueFlags)) return {command:'changelog', action:'markdown'};
   let index = 0;
   while (index < args.length && args[index].startsWith('-')) {
     if (args[index] === '--' || /^(?:-p|--print|--prompt|-i|--prompt-interactive)(?:=|$)/.test(args[index])) return null;
@@ -20,7 +44,7 @@ export function cliOutputCommand(args, valueFlags = new Set()) {
     return {command:'plugin', action};
   }
   if (command === 'remote-control' && action === 'serve') return null;
-  return ['mcp', 'remote-control', 'models', 'agents', 'changelog', 'update', 'install'].includes(command) ? {command, action} : null;
+  return ['conversations', 'mcp', 'remote-control', 'models', 'agents', 'changelog', 'update', 'install'].includes(command) ? {command, action} : null;
 }
 
 function messageLookup(dictionary, group) {
@@ -59,6 +83,11 @@ function translateMcpTable(header, line) {
     chars.slice(header.command).join('');
 }
 
+function conversationColumn(value, width) {
+  const count = value.replace(/\p{Script=Han}/gu, '  ').length;
+  return value + ' '.repeat(Math.max(1, width - count));
+}
+
 const componentNames = {skill:'技能', agent:'智能体', rule:'规则', hook:'钩子', 'MCP server':'MCP 服务器', mcpServer:'MCP 服务器', sidecar:'Sidecar'};
 
 export function commandLineTranslator(command, action, dictionary) {
@@ -66,7 +95,7 @@ export function commandLineTranslator(command, action, dictionary) {
   const finding = command === 'plugin' && action === 'validate' ? messageLookup(dictionary, 'plugin-finding') : null;
   let table;
   return (line, stderr) => {
-    if (!stderr && command === 'changelog') return localizeCliReleaseNoteLine(line);
+    if (!stderr && command === 'changelog') return localizeCliReleaseNoteLine(line, {markdown:action === 'markdown'});
     if (stderr && line.startsWith('Error: ')) {
       const reason = line.slice(7);
       return '错误：' + common(lookup(reason));
@@ -77,6 +106,25 @@ export function commandLineTranslator(command, action, dictionary) {
         return line.replace('NAME', '名称').replace('TYPE', '类型').replace('STATUS', '状态  ').replace('COMMAND/URL', '命令/URL');
       }
       if (table) return translateMcpTable(table, line);
+    }
+    if (!stderr && command === 'conversations') {
+      if (/^ *ID +SIZE +MODIFIED +(?:(?:STATUS|ROLE) +)?TITLE$/.test(line)) {
+        const state = line.search(/STATUS|ROLE/);
+        table = state < 0 ? null : {state, title:line.lastIndexOf('TITLE')};
+        return line.replace(/(?:SIZE|MODIFIED|STATUS|ROLE|TITLE)( +|$)/g, (column, space) => {
+          const key = 'column:' + column.trimEnd();
+          const text = lookup(key);
+          return text === key ? column : space ? conversationColumn(text, column.length) : text;
+        });
+      }
+      if (!line) table = null;
+      if (table) {
+        const chars = Array.from(line);
+        const key = 'state:' + chars.slice(table.state, table.title).join('').trimEnd();
+        const text = lookup(key);
+        if (text !== key) return chars.slice(0, table.state).join('') +
+          conversationColumn(text, table.title - table.state) + chars.slice(table.title).join('');
+      }
     }
     if (command === 'update' && !stderr) {
       const status = /^(\S+ )(.+)$/.exec(line);
@@ -105,7 +153,7 @@ export function commandLineTranslator(command, action, dictionary) {
   };
 }
 
-async function forwardOutput(input, output, translate, stderr, dictionary) {
+async function forwardOutput(input, output, translate, stderr, dictionary, showConfirmation = false) {
   input.setEncoding('utf8');
   await pipeline(input, async function* (source) {
     let pending = '', help = '';
@@ -118,9 +166,14 @@ async function forwardOutput(input, output, translate, stderr, dictionary) {
         if (stderr && (help || /^Usage(?: of |: )/.test(line))) help += line + '\n';
         else yield translate(line, stderr) + '\n';
       }
+      // agy writes its confirmation without a newline, then waits on stdin.
+      if (showConfirmation && pending.endsWith(' [y/N]: ')) {
+        yield translate(pending, stderr);
+        pending = '';
+      }
     }
     const tail = pending.replace(/\r$/, '');
-    if (help) yield localizeCliNativeHelp(help + tail, dictionary).replace(/^Error: (.*)$/gm, line => translate(line, true));
+    if (help) yield localizeCliNativeHelp(help + tail, dictionary, translate);
     else if (tail) yield translate(tail, stderr);
   }, output, {end:false});
 }
@@ -128,7 +181,9 @@ async function forwardOutput(input, output, translate, stderr, dictionary) {
 export async function runCliOutputCommand(binaryPath, args, {command, action, machineOutput}, dictionary) {
   // stdout from these commands contains agent and model identifiers.
   const diagnosticsOnly = ['agents', 'models'].includes(command);
+  const confirms = command === 'conversations' && ['clean', 'compact'].includes(action);
   const env = ['install','update','remote-control'].includes(command) ? process.env : {...process.env, AGY_CLI_DISABLE_AUTO_UPDATE:'true'};
+  // Conversation confirmation checks terminal availability on stdin.
   const stdio = machineOutput ? 'inherit' : ['inherit', diagnosticsOnly ? 'inherit' : 'pipe', 'pipe'];
   const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binaryPath);
   const child = spawn(binaryPath, args, {env, stdio, ...(useShell ? {shell:true} : {})});
@@ -143,7 +198,7 @@ export async function runCliOutputCommand(binaryPath, args, {command, action, ma
     if (machineOutput) return await exit;
     const translate = commandLineTranslator(command, action, dictionary);
     const [code] = await Promise.all([exit,
-      child.stdout && forwardOutput(child.stdout, process.stdout, translate, false, dictionary),
+      child.stdout && forwardOutput(child.stdout, process.stdout, translate, false, dictionary, confirms),
       forwardOutput(child.stderr, process.stderr, translate, true, dictionary)]);
     return code;
   } catch (error) {

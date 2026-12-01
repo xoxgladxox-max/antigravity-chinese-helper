@@ -1,4 +1,4 @@
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 import { pageAddress, stringLengthImmediate } from './cli-localization.mjs';
 
@@ -65,31 +65,31 @@ function renderLiteral(name, text, register, consumer, delta, length = 8, length
     verifiedCalls:consumer ? [[delta,consumer]] : []};
 }
 
-// Both PromptModel branches display the same four Vim labels. The compiler
-// chooses a different register pair in different CLI releases.
-function vimIndicators(buffer, metadata, profile) {
+function transcriptHint(name, text, layouts) {
+  return {name, optional:true, resolve:relocateStatusLiteralLayouts,
+    layouts:layouts.map(([pointer, length = 8, lengthRegister = pointer + 1, occurrences, navCall]) => ({
+      literals:[[0,length,pointer,lengthRegister,text]], occurrences,
+      verifiedCalls:navCall ? [[navCall,render + 'NavHints']] : [],
+    }))};
+}
+
+// Since 1.5.14, a missing or nonpositive balance converges on an empty
+// status. Older layouts load "AI: Out of credits" on this branch.
+function zeroCreditCaption(buffer, metadata, profile) {
   const fn = metadata.functions.get(profile.name);
-  const registers = new Set();
-  for (let offset = 4; fn && offset + 8 <= fn.size; offset += 4) {
-    const page = buffer.readUInt32LE(fn.fileOffset + offset), register = page & 31;
-    if ((page & 0x9f000000) >>> 0 === 0x90000000 && register > 0 &&
-        stringLengthImmediate(buffer.readUInt32LE(fn.fileOffset + offset - 4),register - 1) === 6) {
-      registers.add(register);
+  const word = at => buffer.readUInt32LE(fn.fileOffset + at);
+  for (let offset = 0; offset + 16 <= fn.size; offset += 4) {
+    const cbz = word(offset), branch = word(offset + 12);
+    // CBZ X3 followed by LDR X3,[X3], CMP X3,#0, B.LE. Both cases
+    // independently clear the same string's pointer and length.
+    if (((cbz & 0xff00001f) >>> 0) !== 0xb4000003 || word(offset + 4) !== 0xf9400063 ||
+        word(offset + 8) !== 0xf100007f || ((branch & 0xff00001f) >>> 0) !== 0x5400000d) continue;
+    const empty = at => at >= 0 && at + 8 <= fn.size && word(at) === 0xaa1f03e1 && word(at + 4) === 0xaa1f03e3;
+    if (empty(offset + (cbz << 8 >> 13) * 4) && empty(offset + 12 + (branch << 8 >> 13) * 4)) {
+      return {...profile, literals:[]};
     }
   }
-  const literals = [];
-  for (const pr of registers) {
-    const group = [[0,'INSERT'],[0x18,'VISUAL'],[0x30,'VISUAL LINE'],[0x40,'NORMAL']];
-    try {
-      const match = relocateStatusLiteralGroup(buffer, metadata, {...profile,
-        literals:group.map(([at,text]) => [at,at-4,pr,pr-1,text])});
-      literals.push(...match.literals);
-    } catch (error) {
-      if (!(error instanceof CliCompatibilityError)) throw error;
-    }
-  }
-  if (literals.length !== 8) throw new CliCompatibilityError('CLI 输入框的 Vim 模式标签已变化');
-  return {...profile,literals};
+  return relocateStatusLiteralGroup(buffer, metadata, profile);
 }
 
 // These functions build text for the transcript, detail view or status line.
@@ -164,7 +164,6 @@ export const transcriptStatusProfiles = [
     literals:[[0,8,0,1,'  (%s, %s tokens)',28]]},
   ...[
     ['AltScreenHint', '⚠ alt screen unavailable — run ssh -t', 0],
-    ['AltScreenHint', 'unknown', 3, 'runtime.convTstring',12,-8],
     ['AutoApproveHint', 'to auto-approve file edits',3,render + 'NewKeyHint',12],
     ['renderMarkdownUncached', '> Displayed as code block. Widen terminal to view inline.',1],
     ['RenderRecitations','  Sources:',3,styleRender,80],
@@ -191,60 +190,83 @@ export const transcriptStatusProfiles = [
     renderLiteral(statusLine + 'RenderBuiltIn',text,3,styleRender,88)),
   renderLiteral(model + 'TaskDetailModel.buildTaskDetailLines','Task Details',2),
   renderLiteral(model + 'TaskDetailModel.buildTaskDetailLines','Output',3),
-  renderLiteral(statusLine + 'renderRight','AI: Out of credits',0,undefined,undefined,-4),
+  renderLiteral(model + '(*TaskDetailModel).buildTaskDetailLines','Task Details',3,styleRender,88),
+  renderLiteral(model + '(*TaskDetailModel).buildTaskDetailLines','Output',3,styleRender,88),
+  {...renderLiteral(statusLine + 'renderRight','AI: Out of credits',0,undefined,undefined,-4), resolve:zeroCreditCaption},
   renderLiteral(model + '(*InputModel).View','Bug report not available in external builds.\n',2),
   renderLiteral(prompt,'Initializing agent...',5,'runtime.concatstring3',16),
+  // 1.5.16 formats an empty terminal name directly as a warning.
+  {...renderLiteral(render + 'AltScreenHint','unknown',3,'runtime.convTstring',12,-8),
+    resolve:(buffer, metadata, profile) => metadata.functions.get(profile.name)?.size === 240
+      ? {...profile, literals:[], verifiedCalls:[]} : relocateStatusLiteralGroup(buffer,metadata,profile)},
+  {...renderLiteral(prompt,'Best-of-N mode: fork into parallel arms and pick a winner (shift+tab to cycle)',
+    1,undefined,undefined,-4,0), resolve:(buffer, metadata, profile) => relocateStatusLiteralLayouts(buffer,metadata,
+      {...profile, layouts:[{literals:profile.literals},
+        {literals:[[0,-4,1,0,'Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)']]}]})},
   ...['Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
     'Plan mode: research & plan only (shift+tab to cycle)',
-    'Best-of-N mode: fork into parallel arms and pick a winner (shift+tab to cycle)',
     'Accept-edits mode: file edits auto-approved (shift+tab to cycle)'].map(text =>
     renderLiteral(prompt,text,1,undefined,undefined,-4,0)),
-  {name:prompt, optional:true, resolve:vimIndicators, literals:[]},
   renderLiteral(conversation + 'highlightItemCollapseHints','ctrl+o to collapse',2,model + 'hintCols',12),
-  renderLiteral(conversation + 'transcriptSearchHints','confirm',4),
-  renderLiteral(conversation + 'transcriptSearchHints','cancel',4,render + 'NavHints',36),
+  transcriptHint(conversation + 'transcriptSearchHints','confirm',[[4],[2,8,3,1,56]]),
+  transcriptHint(conversation + 'transcriptSearchHints','cancel',[[4,8,5,1,36],[1,8,2,1,36]]),
   renderLiteral(transcriptBar,'  Search:',3), renderLiteral(transcriptBar,'transcript',3),
-  renderLiteral(transcriptBar,'prev/next prompt',7), renderLiteral(transcriptBar,'search',7),
-  renderLiteral(transcriptBar,'prompts',6,undefined,undefined,-8,6),
-  renderLiteral(transcriptBar,'clear search',5,undefined,undefined,24,6),
-  renderLiteral(transcriptBar,'close',6,undefined,undefined,20,7),
+  transcriptHint(transcriptBar,'prev/next prompt',[[7],[8]]),
+  transcriptHint(transcriptBar,'search',[[7],[15,-48,13]]),
+  transcriptHint(transcriptBar,'prompts',[[6,-8,6],[11,8,16]]),
+  transcriptHint(transcriptBar,'clear search',[[5,24,6],[5,24,8]]),
+  transcriptHint(transcriptBar,'close',[[6,20,7],[8,20,9]]),
   renderLiteral(transcriptBar,' again to search in the conversation',5,'runtime.concatstring3',24),
   renderLiteral(transcriptBar,'  press ',1,'runtime.concatstring3',8,-28),
+  // 1.5.21 adds rewind and match navigation to the transcript key hints.
+  ...[
+    {literals:[[0,-12,15,13,'search']], occurrences:3},
+    {literals:[[0,-48,6,5,'rewind']], occurrences:2},
+    {literals:[[0,-52,5,5,'rewind']]},
+    {literals:[[0,-48,5,7,'next/prev match']]},
+    {literals:[[0,-52,5,5,'matches'],[96,48,7,6,'matches']]},
+    {literals:[[0,-84,7,7,'top/bottom']]},
+    {literals:[[0,-56,7,7,'exit']]},
+    {literals:[[0,8,1,2,'  press '],[20,28,5,6,' again to browse or rewind']],
+      verifiedCalls:[[32,'runtime.concatstring3']]},
+    {literals:[[0,8,1,2,'  press '],[20,28,5,6,' again to rewind']],
+      verifiedCalls:[[32,'runtime.concatstring3']]},
+  ].map(profile => ({name:transcriptBar, optional:true, resolve(buffer,metadata,declaration) {
+    // Older transcript bars only expose search. Match the shared rewind gate
+    // before expecting the extra actions, even when that function isn't called.
+    if (!metadata.functions.has(conversation + 'canRewindInTranscript')) return {...declaration,literals:[],verifiedCalls:[]};
+    return relocateStatusLiteralGroup(buffer,metadata,declaration);
+  }, ...profile})),
+  renderLiteral(conversation + 'handleTranscriptSearchInput','No matches',1,undefined,undefined,-32,1),
+  renderLiteral(conversation + 'jumpToTranscriptMatch','No matches',0,undefined,undefined,-36,0),
 
 ];
 
-// The formatter receives a number and an already pluralized English noun.
-// Consume the unused noun in the localized format, keeping the native count.
-function resolveDisplayCounts(buffer, metadata, profile) {
-  // Several sites take the same "%d %s" format. Validate the source noun
-  // attached to each site before assigning a Chinese unit to that count.
-  const located = relocateStatusLiteralGroup(buffer,metadata,{...profile,literals:[
-    ...profile.literals,...profile.sourceNouns.map(([pointer,text]) => [pointer,pointer + 8,3,4,text]),
-  ]});
-  return {...located,literals:located.literals.slice(0,profile.literals.length)};
+// Each count is rendered separately. Match its noun and Sprintf together,
+// even when another tool branch grows between two counts in the same function.
+function displayCount(owner, noun, formatOffset, callOffset, {prefix, namespace = noun, occurrences = 1} = {}) {
+  const literals = [[formatOffset, formatOffset + 8, 0, 1, '%d %s', callOffset, 'cli-' + namespace + '-count:']];
+  if (prefix) literals.push([callOffset + 0x14, callOffset + 4, 1, 2, prefix]);
+  return {name:render + owner, optional:true, occurrences, literals, pluralSuffixes:['%d %s'],
+    resolve(buffer, metadata, profile) {
+      const located = relocateStatusLiteralGroup(buffer, metadata, {...profile,
+        literals:[...literals, [0,8,3,4,noun]]});
+      // Retain the English noun for native pluralization. Only the final display
+      // format consumes it and supplies the Chinese unit.
+      return {...located, literals:located.literals.filter(literal => literal[4] !== noun)};
+    }};
 }
 
-const count = (pointer, call, namespace) =>
-  [pointer,pointer + 8,0,1,'%d %s',call,'cli-' + namespace + '-count:'];
 transcriptStatusProfiles.push(
-  {name:render + 'toolDetail', optional:true, resolve:resolveDisplayCounts, pluralSuffixes:['%d %s'],
-    sourceNouns:[[0x1a0,'match'],[0x70c,'result'],[0x958,'file'],[0xa08,'directory'],[0xb0c,'result']],
-    literals:[
-      count(0x1f8,0x214,'match'), [0x228,0x218,1,2,'Found '],
-      count(0x764,0x780,'result'), [0x794,0x784,1,2,'Found '],
-      count(0x9b4,0x9d0,'file'), count(0xa64,0xa80,'directory'),
-      count(0xb68,0xb84,'result'), [0xb98,0xb88,1,2,'Found '],
-    ]},
-  {name:render + 'editStatsDetail', optional:true, resolve:resolveDisplayCounts, pluralSuffixes:['%d %s'],
-    sourceNouns:[[0x5c,'line'],[0x108,'line'],[0x1b4,'line']],
-    literals:[
-      count(0xa8,0xc0,'line'), [0xd4,0xc4,1,2,'Wrote '],
-      count(0x154,0x16c,'line'), [0x180,0x170,1,2,'Added '],
-      count(0x204,0x21c,'line'), [0x230,0x220,1,2,'Removed '],
-    ]},
-  {name:render + 'RenderWorkflowTree', optional:true, resolve:resolveDisplayCounts, pluralSuffixes:['%d %s'],
-    sourceNouns:[[0x5a8,'more agent'],[0xc64,'more agent'],[0xfb4,'more agent']],
-    literals:[count(0x604,0x620,'more-agents'),count(0xcc0,0xcdc,'more-agents'),count(0x1010,0x102c,'more-agents')]},
+  displayCount('toolDetail', 'match', 0x58, 0x74, {prefix:'Found '}),
+  displayCount('toolDetail', 'result', 0x58, 0x74, {prefix:'Found '}),
+  displayCount('toolDetail', 'result', 0x5c, 0x78, {prefix:'Found '}),
+  displayCount('toolDetail', 'file', 0x5c, 0x78),
+  displayCount('toolDetail', 'directory', 0x5c, 0x78),
+  displayCount('editStatsDetail', 'line', 0x4c, 0x64, {prefix:'Wrote '}),
+  displayCount('editStatsDetail', 'line', 0x4c, 0x64, {prefix:'Added '}),
+  displayCount('editStatsDetail', 'line', 0x50, 0x68, {prefix:'Removed '}),
+  displayCount('RenderWorkflowTree', 'more agent', 0x5c, 0x78, {namespace:'more-agents', occurrences:3}),
 );
 
 /** Find the function's UI arguments together with their original consumers. */
@@ -331,6 +353,44 @@ export function collectCliPlanModeToolLabels(buffer, dictionary, metadata) {
     const translated = strings['cli-plan-tool:' + original];
     if (typeof translated !== 'string' || !translated) missing.push({original, functionName:name});
     else entries.push({original, translated, sourceLength:Buffer.byteLength(original)});
+  }
+  return {imageBase:metadata.imageBase, entries, sites, missing, matchContent:true};
+}
+
+export function collectCliBtwToolLabels(buffer, dictionary, metadata) {
+  const functionName = 'google3/third_party/jetski/cli/store/store.formatBtwToolStep';
+  const deriveName = 'google3/third_party/jetski/cli/steps/steps.DeriveToolName';
+  const renderStep = metadata.functions.get(functionName);
+  if (!renderStep) return {imageBase:metadata.imageBase, entries:[], sites:[]};
+  const derive = metadata.functions.get(deriveName), sites = [];
+  if (derive && ![functionName, deriveName].some(name => metadata.ambiguousFunctions?.has(name))) {
+    const word = offset => buffer.readUInt32LE(renderStep.fileOffset + offset);
+    for (let call = 4; call + 16 <= renderStep.size; call += 4) {
+      const branch = word(call), reloadStep = word(call + 4);
+      // The name has just returned in X0/X1. The surrounding loads use the
+      // same saved step and the following comparison handles an empty name.
+      if (branch >>> 26 !== 0x25 || renderStep.rva + call + ((branch << 6) >> 4) !== derive.rva ||
+          ((reloadStep & 0xffc003ff) >>> 0) !== 0xf94003e2 || word(call - 4) !== ((reloadStep & ~2) >>> 0) ||
+          word(call + 8) !== 0xb9800c43 || word(call + 12) !== 0xf100003f) continue;
+      const contextFileOffset = renderStep.fileOffset + call - 4;
+      sites.push({functionName, rva:renderStep.rva + call + 4, fileOffset:contextFileOffset + 8,
+        word:reloadStep, pointerRegister:0, lengthRegister:1, replayFirst:true,
+        contextFileOffset, originalContext:Buffer.from(buffer.subarray(contextFileOffset, contextFileOffset + 20))});
+    }
+  }
+  if (sites.length !== 1) throw new CliCompatibilityError('CLI 临时问题工具标签显示入口已变化');
+
+  const entries = [], missing = [], labels = new Set();
+  for (const [key, translated] of Object.entries(dictionary.strings ?? dictionary)) {
+    const original = /^(?:cli-btw-tool|cli-plan-tool):(.+)$/.exec(key)?.[1];
+    if (!original) continue;
+    // The native summary groups completed lines by their second field.
+    if (typeof translated !== 'string' || !/^\S+$/u.test(translated) || labels.has(translated)) {
+      missing.push({original, functionName});
+      continue;
+    }
+    labels.add(translated);
+    if (translated !== original) entries.push({original, translated, sourceLength:Buffer.byteLength(original)});
   }
   return {imageBase:metadata.imageBase, entries, sites, missing, matchContent:true};
 }

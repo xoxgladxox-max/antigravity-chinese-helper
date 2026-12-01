@@ -1,6 +1,6 @@
 import { cliNoticeLiteralProfiles } from './cli-notice-localization.mjs';
 import { releaseNoteProfiles } from './cli-release-notes.mjs';
-import { authInstructionProfiles, relocateStatusLiteralGroup, resolvePanelStatusProfile } from './cli-panel-status-profiles.mjs';
+import { authInstructionProfiles, relocateStatusLiteralGroup, resolvePanelStatusProfile, settingsStatusProfiles } from './cli-panel-status-profiles.mjs';
 import { inspectTaskStatusWidths, resolveTaskStatusProfile } from './cli-task-status-profiles.mjs';
 import { toolStatusProfiles, transcriptStatusProfiles } from './cli-tool-status-profiles.mjs';
 import { modelLiteralProfiles } from './cli-model-literals.mjs';
@@ -12,6 +12,7 @@ import { cliSubagentLiteralProfiles } from './cli-subagent-literals.mjs';
 import { subagentRunStatusProfiles } from './cli-subagent-run-status-profiles.mjs';
 import { cliSwarmLiteralProfiles, collectCliSwarmPluginFieldSlots } from './cli-swarm-localization.mjs';
 import { cliSwarmToolLiteralProfiles } from './cli-swarm-tool-literals.mjs';
+import { cliQuotaResetLiteralProfiles } from './cli-quota-reset-literals.mjs';
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 import { cliSiteReachesCodeSpace } from './cli-code-space.mjs';
 import { inspectNativeBinary } from './backend-metadata.mjs';
@@ -22,13 +23,13 @@ const render = 'google3/third_party/jetski/cli/render/render.';
 const stateLabel = 'google3/third_party/jetski/cli/model/model.AgentState.Label';
 const taskListView = 'google3/third_party/jetski/cli/model/model.TasksModel.View';
 const compactionMarker = render + 'renderCompactionMarker';
+const settingCallback = 'google3/third_party/jetski/cli/model/model.settingFields.func1.';
 const decoder = new TextDecoder('utf-8', { fatal:true });
 
 // Named display producers. Simple formats follow fmt.Sprintf at any offset.
 // Coupled references retain their register, literal and consumer checks.
 // buildFoldLine's reads/searches/commands are classification IDs, not labels.
 const literalProfiles = [
-  ...releaseNoteProfiles,
   ...cliNoticeLiteralProfiles,
   {name:render + 'compactionStatsParts', size:1328,
     guards:[[0x130,0x9a820021],[0x144,0x9a830040]],
@@ -345,49 +346,27 @@ const literalProfiles = [
   {name:'google3/third_party/jetski/cli/model/model.StatusLineModel.renderHint', formats:["press %s again to exit"]},
   {name:'google3/third_party/jetski/cli/messages/messages.ResumeHint', formats:["\nResume with -c (or command below):\nagy --conversation=%s\n"]},
   {name:"google3/third_party/jetski/cli/model/model.SettingsModel.renderTabBar", formats:["  (%s to cycle)"]},
-  {name:"google3/third_party/jetski/cli/model/model.SettingsModel.renderFieldLines", size:5056,
-    verifiedCalls:[[0x964,"runtime.concatstring2"],[0xcf8,"runtime.concatstring2"],[0xdcc,"runtime.concatstring2"]],
-    literals:[
-      [0x4a4,0x4ac,0,1,"    Type value, %s to save, %s to cancel",0x4c0],
-      [0x950,0x958,3,4," (disabled)"],
-      [0xdc0,0xdc8,3,4," (disabled by admin)"],
-      [0xcc4,0xcc0,2,1,' (current)'],
-      [0xcf0,0xce0,1,2,' (current)'],
-      [0xd08,0xd04,2,1,' (current)'],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.SettingsModel.RenderHeader", size:2992,
-    verifiedCalls:[[0x4dc,"runtime.concatstring3"],[0x618,"runtime.concatstring3"],
-      [0x98c,"google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.JoinHorizontal"]],
-    literals:[
-      [0x954,0x95c,3,4,"  Search: "],
-      [0x4d4,0x4b4,1,2,'  Search: '],
-      [0x610,0x5f0,1,2,'  Search: '],
-  ]},
-  {name:"google3/third_party/jetski/cli/model/model.SelectorModel.renderSearchBar", size:784,
-    verifiedCalls:[[0x2d4,"google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.JoinHorizontal"]],
-    literals:[
-      [0x29c,0x2a4,3,4,"  Search: "],
-  ]},
+  ...settingsStatusProfiles,
   {name:"google3/third_party/jetski/cli/model/model.SelectorModel.View", formats:["No models match %q"]},
   {name:"google3/third_party/jetski/cli/model/model.ConversationPickerModel.renderTabBar", formats:["  (%s to cycle)"]},
   {name:"google3/third_party/jetski/cli/model/model.ConversationPickerModel.RenderHeader", formats:["(Error: %v)"]},
   {name:"google3/third_party/jetski/cli/model/model.AgentsModel.renderSubagentTipFooter", formats:["Tip: Press %s on a subagent to view details."]},
   {name:"google3/third_party/jetski/cli/render/render.AltScreenHint", formats:["⚠ terminal %q does not support alt screen"]},
-  {name:"google3/third_party/jetski/cli/model/model.settingFields.func1.10", size:192,
+  {name:settingCallback + '10', groupedName:settingCallback + '12', size:192,
     verifiedCalls:[[0x90,"runtime.concatstring3"]],
     literals:[
       [0x78,0x80,1,2," (overridden by "],
   ]},
-  {name:"google3/third_party/jetski/cli/model/model.settingFields.func1.36", size:112,
+  {name:settingCallback + '36', groupedName:settingCallback + '38', size:112,
     literals:[
       [0x54,0x5c,0,1," (overridden by --sandbox)"],
   ]},
-  {name:"google3/third_party/jetski/cli/model/model.settingFields.func1.42", size:16,
+  {name:settingCallback + '42', groupedName:settingCallback + '44', size:16,
     guards:[[0xc,0xd65f03c0]],
     literals:[
       [0x0,0x8,0,1," (overridden by --disable_telemetry)"],
   ]},
-  {name:"google3/third_party/jetski/cli/model/model.settingFields.func1.37", size:752,
+  {name:settingCallback + '37', groupedName:settingCallback + '39', size:752,
     verifiedCalls:[[0x2cc,"runtime.concatstring2"]],
     literals:[
       [0x168,0x170,0,1,"Disabled for Business accounts. %s does not collect any of your prompts, content, or model responses, but will still collect general usage patterns.",0x180],
@@ -497,7 +476,7 @@ const literalProfiles = [
     literals:[
       [0x2c,0x34,3,4,"Exited /hooks command"],
   ]},
-  {name:"google3/third_party/jetski/cli/model/model.SelectorModel.Update.func1", size:160,
+  {name:"google3/third_party/jetski/cli/model/model.SelectorModel.Update.func1", optional:true, size:160,
     literals:[
       [0x60,0x68,2,3,"Exited /model command"],
   ]},
@@ -515,14 +494,6 @@ const literalProfiles = [
     sharedLengths:[0x30], verifiedCalls:[[0x64,'runtime.concatstring3']], literals:[
     [0x50,0x30,1,2,'Exited '], [0x58,0x60,5,6,' command'],
   ]},
-  {name:'google3/third_party/jetski/cli/model/model.AuthModel.renderFullView', size:2832,
-    verifiedCalls:[[0xbc,'runtime.concatstring3']], literals:[
-      [0xb4,0x98,1,2,'Welcome to the '],
-      [0xa4,0xac,5,6,'. You are currently not signed in.\n\n'],
-      [0xd8,0xd4,0,1,'Welcome back! You are currently not signed in.\n\n'],
-      [0x200,0x208,5,6,' Signing in...'],
-      [0x378,0x380,3,4,' Signing in...'],
-  ]},
   {name:'google3/third_party/jetski/cli/model/model.UsageModel.header', size:1072,
     verifiedCalls:[[0x2bc,'runtime.concatstring3']], literals:[
       [0x9c,0xa4,2,3,'└ Models & Quota'],
@@ -538,12 +509,15 @@ const literalProfiles = [
   ]},
   {name:'google3/third_party/jetski/cli/model/model.UsageModel.renderQuotaGroup', formats:["Disabled: %s"]},
   {name:'google3/third_party/jetski/cli/model/model.UsageModel.renderCreditsSection', formats:["  AI Credit Overages: %s\n", "  Available AI Credits: %s\n"]},
+  ...cliQuotaResetLiteralProfiles,
   {name:'google3/third_party/jetski/cli/model/model.quotaStatus', size:272,
     verifiedCalls:[[0xbc,'runtime.concatstring2']], literals:[
       [0x68,0x70,0,1,'Quota exhausted'],
       [0xb4,0xa4,1,2,'Refreshes in '],
       [0xcc,0xd4,0,1,'Quota available'],
   ]},
+  {name:'google3/third_party/jetski/cli/model/model.formatDuration', optional:true,
+    formats:['%dm', '%dh %dm'], optionalFormats:['%dd %dh %dm']},
   {name:'google3/third_party/jetski/cli/model/model.AgentsModel.RenderHeader', size:1888,
     verifiedCalls:[[0x3b4,'runtime.concatstring2'],[0x534,'runtime.concatstring2']], literals:[
       [0x118,0x120,2,3,'fork the current conversation'],
@@ -569,6 +543,18 @@ const literalProfiles = [
   ...authInstructionProfiles,
   ...modelLiteralProfiles,
   ...cliPanelLiteralProfiles,
+  {name:'google3/third_party/jetski/cli/model/model.renderAutoCompact', optional:true,
+    resolve:relocateStatusLiteralGroup, literals:[
+      [0,8,0,1,'Auto-compact at %s tokens (overridden by %s=%s)\n',24],
+    ]},
+  {name:'google3/third_party/jetski/cli/model/model.renderAutoCompact', optional:true,
+    resolve:relocateStatusLiteralGroup, literals:[[0,8,0,1,'Auto-compact at %s tokens\n',24]]},
+  {name:'google3/third_party/jetski/cli/model/model.renderAutoCompact', optional:true,
+    resolve:relocateStatusLiteralGroup, literals:[[0,8,3,4,'To override, set AGY_CLI_AUTO_COMPACT_OVERRIDE (e.g. 800000, 800K, 80%)']],
+    verifiedCalls:[[0x50,'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.Style.Render']]},
+  {name:'google3/third_party/jetski/cli/model/model.renderAutoCompact', optional:true,
+    resolve:relocateStatusLiteralGroup, literals:[[0,-28,1,2,'Auto-compact at server default\n']],
+    verifiedCalls:[[8,'runtime.concatstring3']]},
   ...cliSubagentLiteralProfiles,
   ...subagentRunStatusProfiles,
   ...cliSwarmLiteralProfiles,
@@ -577,6 +563,161 @@ const literalProfiles = [
   ...cliOnboardingLiteralProfiles,
   ...feedbackLiteralProfiles,
 ];
+
+const model = 'google3/third_party/jetski/cli/model/model.';
+const contextSection = model + 'ContextModel.renderFileSection';
+const style = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.Style.Render';
+const usageValueReceiver = model + 'UsageModel.';
+const usagePointerReceiver = model + '(*UsageModel).';
+
+function usageMethod(metadata, method) {
+  const value = usageValueReceiver + method;
+  return metadata.functions.has(value) ? value : usagePointerReceiver + method;
+}
+
+function contextFileLayout(size, offsets) {
+  const [knowledge, artifacts, skills, system] = offsets;
+  return {size, literals:[
+    ...[[knowledge,'Knowledge files'],[artifacts,'Artifact files'],[skills,'Skill files'],[system,'System files']]
+      .map(([offset,text]) => [offset,offset + 8,6,7,text]),
+    [system + 12,system + 20,8,9,'auto-loaded'],
+  ], verifiedCalls:offsets.map(offset => [offset + 24,contextSection])};
+}
+
+function expandedContextStatsLayout(delta) {
+  const scopedLiterals = [
+    ...[[0x590,'Token usage by category'],[0x70c,'Estimated usage (awaiting generation)'],
+      [0x888,'Estimated after compaction · updates next turn']].map(([offset,text]) => [offset,offset + 8,3,4,text]),
+    ...[[0xbf4,'User messages'],[0xc64,'Agent responses'],[0xcd0,'Tool calls'],[0xd40,'System prompt'],
+      [0xda8,'System tools'],[0xe10,'System overhead'],[0xe78,'Rules'],[0xee0,'Skills'],[0xf48,'Subagents'],
+      [0x1034,'Workflows'],[0x109c,'Plugins'],[0x1104,'MCP tools'],[0x116c,'System messages']]
+      .map(([offset,text]) => [offset,offset + 8,2,3,text]),
+    [0x12e0,0x12e8,0,1,'%s Free space: %s (%.1f%%)\n',0x12fc],
+    [0x14f0,0x14f8,0,1,'%s Checkpoint buffer: %s tokens (not counted in usage)\n',0x150c],
+    [0xfb8,0xfac,5,5,'Legacy workflows'],[0xfc0,0xfb0,7,7,'Workflows'],
+  ];
+  return {size:5888, guards:[[0xfb4 + delta,0x9a8710a3],[0xfc8 + delta,0x9a8710a2]], literals:[
+    [0x16c,0x174,0,1,'%s · %s/%s tokens (%.1f%%)\n',0x188],
+    [0x304,0x30c,0,1,'%s · %s/Unknown tokens\n',0x320],
+    ...scopedLiterals.map(([pointer,length,pr,lr,text,call]) =>
+      [pointer + delta,length + delta,pr,lr,text,call === undefined ? undefined : call + delta]),
+  ]};
+}
+
+// The new settings and context renderers use larger Go structs, moving their
+// display operands. Each layout still checks the literal and its consumer.
+const updatedStatusLayouts = new Map([
+  [render + 'formatExploreRun', {size:3216, literals:[
+    [0x58c,0x57c,3,3,"Exploring"],
+    [0x594,0x580,4,4,"Explored"],
+    [0x6e4,0x6c4,7,7,"1 search"],
+    [0x7b4,0x7bc,0,1,"%d searches",0x7cc],
+    [0x944,0x924,10,10,"1 resource"],
+    [0xa10,0xa18,0,1,"%d resources",0xa28],
+  ], guards:[[0x584,0x9a841063],[0x59c,0x9a841063]]}],
+  [render + 'formatEditRun', {size:2368, literals:[
+    [0x388,0x37c,2,2,"Generating"],
+    [0x390,0x380,3,3,"Generated"],
+    [0x3a8,0x3a4,3,2,"1 image"],
+    [0x3dc,0x3e4,0,1,"%d images",0x3f4],
+    [0x688,0x67c,5,4,"Editing"],
+    [0x690,0x680,6,5,"Edited"],
+    [0x6bc,0x6ac,8,7,"generating"],
+    [0x6c4,0x6b0,9,8,"generated"],
+    [0x6e0,0x6dc,9,6,"1 image"],
+    [0x714,0x71c,0,1,"%d images",0x72c],
+  ], guards:[[0x384,0x9a831041],[0x398,0x9a831040],[0x684,0x9a851084],[0x698,0x9a8610a5],[0x6b4,0x9a8810e7],[0x6cc,0x9a891108]]}],
+  [render + 'formatSubagentRun', {size:1504, literals:[
+    [0x170,0x160,2,1,"Messaging"],
+    [0x178,0x164,3,2,"Messaged"],
+    [0x1c4,0x1cc,0,1,"%d %s",0x1dc,"cli-subagent-count:"],
+    [0x218,0x220,0,1,"%d %ss",0x230,"cli-subagent-count:"],
+    [0x300,0x2f0,2,1,"Spawning"],
+    [0x308,0x2f4,3,2,"Spawned"],
+    [0x354,0x35c,0,1,"%d %s",0x36c,"cli-subagent-count:"],
+    [0x3a8,0x3b0,0,1,"%d %ss",0x3c0,"cli-subagent-count:"],
+    [0x470,0x478,0,1,"%d %s",0x488,"cli-message-count:"],
+    [0x4c0,0x4c8,0,1,"%d %ss",0x4d8,"cli-message-count:"],
+  ], guards:[[0x168,0x9a821021],[0x180,0x9a831042],[0x2f8,0x9a821021],[0x310,0x9a831042]], countNouns:[[0x1b8,2,"subagent",0x1c4,0x1dc],[0x20c,2,"subagent",0x218,0x230],[0x348,2,"subagent",0x354,0x36c],[0x39c,2,"subagent",0x3a8,0x3c0],[0x464,2,"message",0x470,0x488],[0x4b4,2,"message",0x4c0,0x4d8]]}],
+  [render + 'formatQuestionRun', {size:832, literals:[
+    [0x5c,0x4c,7,6,"Asking"],
+    [0x64,0x50,8,7,"Asked"],
+    [0x174,0x170,2,1,"1 question"],
+    [0x198,0x1a0,0,1,"%d questions",0x1b0],
+  ], guards:[[0x54,0x9a8710c6],[0x6c,0x9a8810e0]]}],
+  [render + 'formatPermissionRun', {size:832, matchLast:true, literals:[
+    [0x5c,0x4c,7,6,"Requesting"],
+    [0x64,0x50,8,7,"Requested"],
+    [0x178,0x174,2,1,"1 permission"],
+    [0x19c,0x1a4,0,1,"%d permissions",0x1b4],
+  ], guards:[[0x54,0x9a8710c6],[0x6c,0x9a8810e0]]}],
+  [render + 'formatMCPRun', {size:1024, matchLast:true, literals:[
+    [0x5c,0x4c,7,6,"Calling"],
+    [0x64,0x50,8,7,"Called"],
+    [0x188,0x190,0,1,"%s 1 MCP tool",0x1a0],
+    [0x2b8,0x2c0,0,1,"%s %d MCP tools",0x2d0],
+  ], guards:[[0x54,0x9a8710c6],[0x6c,0x9a8810e0]]}],
+  [render + 'formatBrowserRun', {size:832, literals:[
+    [0x5c,0x4c,7,6,"Browsing"],
+    [0x64,0x50,8,7,"Browsed"],
+    [0x174,0x170,2,1,"1 page"],
+    [0x198,0x1a0,0,1,"%d pages",0x1b0],
+  ], guards:[[0x54,0x9a8710c6],[0x6c,0x9a8810e0]]}],
+  [render + 'formatWorkflowRun', {size:1168, matchLast:true, literals:[
+    [0x98,0x8c,4,3,"Running"],
+    [0xa0,0x90,5,4,"Ran"],
+    [0x254,0x250,1,0,"Running"],
+    [0x384,0x38c,0,1,"%s %d workflows",0x39c],
+  ], guards:[[0x94,0x9a841063],[0xa8,0x9a851080]]}],
+  [render + 'stepContent', {size:12528, literals:[
+    [0xf98,0xfa0,0,1,"Thought for %s, %s tokens",0xfb4],
+    [0xfe4,0xfec,0,1,"Thought for %s",0x1000],
+    [0x100c,0x1008,0,1,"Thought Process"],
+  ]}],
+  [model + 'UsageModel.header', {size:912, literals:[
+    [0x5c,0x64,2,3,"└ Models & Quota"],
+    [0x268,0x24c,1,2,"  Account: "],
+  ], verifiedCalls:[[0x270,"runtime.concatstring3"]]}],
+  [usagePointerReceiver + 'header',{size:896, literals:[
+    [0x48,0x50,1,2,'└ Models & Quota'],[0x258,0x23c,1,2,'  Account: '],
+  ], verifiedCalls:[[0x260,'runtime.concatstring3']]}],
+  [usagePointerReceiver + 'scrollableContent',{size:3072,literals:[[0x5f8,0x600,3,4,'Loading quota summary...']]}],
+  [usagePointerReceiver + 'renderPlanSection',{size:1888,literals:[
+    [0xc8,0xd0,4,5,'PLAN'],[0x24c,0x254,0,1,'  Your Plan: %s\n',0x264],
+    [0x5a4,0x588,1,2,'  Upgrade at: '],
+  ],verifiedCalls:[[0x5ac,'runtime.concatstring3']]}],
+  [render + 'formatCommandRun', {size:5712, guards:[
+    [0x2b0,0x9a8c114a],[0x2c8,0x9a8d118c],[0x430,0x9a831042],
+    [0x448,0x9a841063],[0x474,0x9a8e11ad],[0x488,0x9a8f11ce],
+  ], literals:[
+    [0x2b8,0x2a8,12,10,'Running'], [0x2c0,0x2ac,13,12,'Ran'],
+    [0x2dc,0x2d8,0,1,'1 command'], [0x308,0x310,0,1,'%d commands',0x320],
+    [0x438,0x428,3,2,'Running'], [0x440,0x42c,4,3,'Ran'],
+    [0x478,0x46c,14,13,'Running'], [0x480,0x470,15,14,'Ran'],
+    [0xe8c,0xe94,0,1,'%d failed',0xea4], [0xf58,0xf60,0,1,'%s %d commands',0xf70],
+  ]}],
+  [render + 'buildFoldLine', {size:2128, guards:[[0x728,0x9a820021],[0x73c,0x9a830040]], literals:[
+    [0x5a0,0x5a8,0,1,'%d %s',0x5b8], [0x6b8,0x6c0,0,1,': %d failed',0x6d0],
+    [0x72c,0x720,2,1,'action',undefined,'cli-noun:'], [0x734,0x724,3,2,'actions',undefined,'cli-noun:'],
+    [0x754,0x75c,0,1,'%d more %s',0x76c],
+  ]}],
+  ...[['header','└ Context Usage'],['footer','Related: /artifact · /skill · /rewind']].map(([method,text]) =>
+    [model + 'ContextModel.' + method, [
+      {size:288,literals:[[0x60,0x68,2,3,text]],verifiedCalls:[[0xe0,style]]},
+      {size:256,literals:[[0x48,0x50,1,2,text]],verifiedCalls:[[0xc8,style]]},
+    ]]),
+  [model + 'ContextModel.scrollableBody',[
+    contextFileLayout(6816,[0x1330,0x14e4,0x1698,0x1858]),
+    contextFileLayout(6000,[0x1000,0x11b4,0x1368,0x1528]),
+  ]],
+  // Both expanded layouts have the same function size. The conditional
+  // workflow labels distinguish the two sets of offsets.
+  [model + 'ContextModel.renderStats',[expandedContextStatsLayout(0),expandedContextStatsLayout(8)]],
+  [render + 'AltScreenHint', {size:240, formats:undefined, guards:[[0x64,0xd65f03c0],[0xbc,0xd65f03c0]], literals:[
+    [0x50,0x58,0,1,'⚠ terminal does not support alt screen'],
+    [0x80,0x88,0,1,'⚠ terminal %q does not support alt screen',0x98],
+  ]}],
+]);
 
 function uniqueFunction(metadata, name, size) {
   const fn = metadata.functions instanceof Map ? metadata.functions.get(name) : metadata.functions.find(fn => fn.name === name);
@@ -614,10 +755,12 @@ function callTarget(word, pc) {
 
 // Go passes the format as (X0,X1) and its argument slice as (X2,X3,X4).
 // Resolve both inputs at fmt.Sprintf itself so stack-frame and function size
-// changes do not invalidate a display string. Require one site per expected text.
-function locateFormats(buffer, metadata, fn, sprintf, formats) {
+// changes do not invalidate a display string. Newer formats can have no site
+// on older releases, but a format may never match more than one site.
+function locateFormats(buffer, metadata, fn, sprintf, formats, optionalFormats = []) {
   const word = offset => buffer.readUInt32LE(fn.fileOffset + offset);
-  const matches = new Map(), lengths = new Set(formats.map(value => Buffer.byteLength(value)));
+  const candidates = [...formats, ...optionalFormats];
+  const matches = new Map(), lengths = new Set(candidates.map(value => Buffer.byteLength(value)));
   for (let call = 24; call + 4 <= fn.size; call += 4) {
     if (callTarget(word(call), metadata.imageBase + fn.rva + call) !== metadata.imageBase + sprintf.rva) continue;
     let args = call - 12;
@@ -633,34 +776,47 @@ function locateFormats(buffer, metadata, fn, sprintf, formats) {
         ((word(pointer + 4) & 0xffc003ff) >>> 0) !== 0x91000000) continue;
     const address = literalAddress(buffer, metadata, fn, pointer, 0);
     const original = readString(buffer, metadata, address, size);
-    if (!formats.includes(original)) continue;
+    if (!candidates.includes(original)) continue;
     if (matches.has(original)) throw new CliCompatibilityError(`CLI 状态格式文案存在多个匹配位置：${fn.name}`);
     matches.set(original, [pointer, args - 4, 0, 1, original, call]);
   }
-  if (matches.size !== formats.length) throw new CliCompatibilityError(`CLI 状态格式文案已变化：${fn.name}`);
-  return formats.map(original => matches.get(original));
+  if (!formats.every(original => matches.has(original))) throw new CliCompatibilityError(`CLI 状态格式文案已变化：${fn.name}`);
+  return candidates.map(original => matches.get(original)).filter(Boolean);
 }
 
+const styleRender = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.Style.Render';
+const opcode = (word, mask) => (word & mask) >>> 0;
+
 function collectQuotaDescriptionPrefix(buffer, metadata, translate) {
-  const fn = uniqueFunction(metadata,'google3/third_party/jetski/cli/model/model.UsageModel.renderQuotaGroup',4160);
+  const fn = uniqueFunction(metadata,usageMethod(metadata,'renderQuotaGroup'));
+  const render = uniqueFunction(metadata,styleRender);
   const concat3 = uniqueFunction(metadata,'runtime.concatstring3');
   const concat5 = uniqueFunction(metadata,'runtime.concatstring5',160);
-  const words = [0xb27f03e2,0xaa0003e3,0xaa0103e4,0,0,0xaa0203e6,0x910dc3e0];
-  if (words.some((word,index) => word && buffer.readUInt32LE(fn.fileOffset + 0x260 + index * 4) !== word) ||
-      readString(buffer,metadata,literalAddress(buffer,metadata,fn,0x26c,5),2) !== '\n\n' ||
-      readString(buffer,metadata,literalAddress(buffer,metadata,fn,0x27c,1),2) !== '  ' ||
-      callTarget(buffer.readUInt32LE(fn.fileOffset + 0x284),metadata.imageBase + fn.rva + 0x284) !== metadata.imageBase + concat3.rva) {
-    throw new CliCompatibilityError('CLI 模型列表说明拼接入口已变化');
+  const word = offset => buffer.readUInt32LE(fn.fileOffset + offset);
+  const callee = offset => callTarget(word(offset), fn.rva + offset);
+  const matches = [];
+  // Rendered description in X0/X1 becomes the middle argument of
+  // concat(indent, description, newline). The stack scratch buffer may move.
+  for (let start = 0; start + 44 <= fn.size; start += 4) {
+    if (callee(start) !== render.rva || word(start+4) !== 0xb27f03e2 || word(start+8) !== 0xaa0003e3 ||
+        word(start+12) !== 0xaa0103e4 || word(start+24) !== 0xaa0203e6 ||
+        opcode(word(start+28),0xffc003ff) !== 0x910003e0 || callee(start+40) !== concat3.rva) continue;
+    const indentAddress = literalAddress(buffer,metadata,fn,start+32,1);
+    if (readString(buffer,metadata,indentAddress,2) === '  ' &&
+        readString(buffer,metadata,literalAddress(buffer,metadata,fn,start+16,5),2) === '\n\n') {
+      matches.push({start,indentAddress});
+    }
   }
+  if (matches.length !== 1) throw new CliCompatibilityError('CLI 模型列表说明拼接入口已变化');
+  const {start,indentAddress} = matches[0];
   const original = 'Models within this group: ', translated = translate(original);
   if (!translated || translated === original) return null;
-  return {kind:'quota-description-prefix',functionName:fn.name,original,translated,
-    rva:fn.rva + 0x27c,fileOffset:fn.fileOffset + 0x27c,
-    indentAddress:literalAddress(buffer,metadata,fn,0x27c,1),
-    callRva:fn.rva + 0x284,callFileOffset:fn.fileOffset + 0x284,
+  return {kind:'quota-description-prefix',functionName:fn.name,original,translated,indentAddress,
+    rva:fn.rva + start+32,fileOffset:fn.fileOffset + start+32,
+    callRva:fn.rva + start+40,callFileOffset:fn.fileOffset + start+40,
     targetAddress:metadata.imageBase + concat5.rva,
-    contextFileOffset:fn.fileOffset + 0x25c,
-    originalContext:Buffer.from(buffer.subarray(fn.fileOffset + 0x25c,fn.fileOffset + 0x288))};
+    contextFileOffset:fn.fileOffset + start,
+    originalContext:Buffer.from(buffer.subarray(fn.fileOffset + start,fn.fileOffset + start+44))};
 }
 
 // Reuse the native Go concat call and its allocation/GC frame. The display
@@ -879,7 +1035,7 @@ export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata
     const fn = profile.variant ?? uniqueFunction(metadata, profile.name, profile.size);
     const needsSprintf = profile.formats || profile.literals.some(literal => literal[5] !== undefined);
     const sprintf = needsSprintf ? uniqueFunction(metadata, 'fmt.Sprintf') : null;
-    const literals = profile.formats ? locateFormats(buffer, metadata, fn, sprintf, profile.formats) : profile.literals;
+    const literals = profile.formats ? locateFormats(buffer, metadata, fn, sprintf, profile.formats, profile.optionalFormats) : profile.literals;
     for (const [offset, word] of profile.guards ?? []) if (buffer.readUInt32LE(fn.fileOffset + offset) !== word) {
       throw new CliCompatibilityError(`CLI 状态条件选择已变化：${fn.name}`);
     }
@@ -944,13 +1100,35 @@ export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata
     }
   }
   let statusWidths = null, compactionWidths = null;
-  const declarations = literalProfiles.flatMap(profile => profile.allVariants && metadata.functionVariants?.has(profile.name)
-    ? metadata.functionVariants.get(profile.name).map(variant => ({...profile, variant})) : [profile]);
+  const groupedSettings = metadata.functions.has(model + 'settingGroups');
+  const declarations = [...releaseNoteProfiles(metadata), ...literalProfiles].flatMap(profile => {
+    if (groupedSettings && profile.groupedName) profile = {...profile, name:profile.groupedName};
+    if (profile.name.startsWith(usageValueReceiver)) {
+      profile = {...profile, name:usageMethod(metadata,profile.name.slice(usageValueReceiver.length))};
+    }
+    if (profile.allVariants && metadata.functionVariants?.has(profile.name)) {
+      return metadata.functionVariants.get(profile.name).map(variant => ({...profile, variant}));
+    }
+    return [profile];
+  });
   for (const declaration of declarations) {
     if (declaration.optional && !metadata.functions.has(declaration.name)) continue;
     collectGroup(declaration.name, () => {
       const resolve = declaration.resolve ?? resolvePanelStatusProfile;
-      const profile = resolve(buffer, metadata, declaration, dictionary);
+      const fn = metadata.functions.get(declaration.name);
+      const layouts = declaration.size || declaration.formats ? updatedStatusLayouts.get(declaration.name) : null;
+      const updated = Array.isArray(layouts) ? layouts.find(layout => layout.size === fn?.size &&
+        (layout.guards ?? []).every(([offset,word]) => buffer.readUInt32LE(fn.fileOffset + offset) === word)) : layouts;
+      let matches = updated && updated.size === fn?.size;
+      if (matches && updated.matchLast) {
+        const [pointer,length,pr,lr,original] = updated.literals.at(-1);
+        matches = stringLengthImmediate(buffer.readUInt32LE(fn.fileOffset + length),lr) === Buffer.byteLength(original);
+        if (matches) {
+          try { matches = readString(buffer,metadata,literalAddress(buffer,metadata,fn,pointer,pr),Buffer.byteLength(original)) === original; }
+          catch (error) { if (!(error instanceof CliCompatibilityError)) throw error; matches = false; }
+        }
+      }
+      const profile = matches ? {...declaration, ...updated} : resolve(buffer, metadata, declaration, dictionary);
       collectProfile(profile);
       if (profile.name === taskListView) {
         const plan = collectTaskStatusWidths(buffer,metadata,translate,profile.literals[0][0] - 0x690);
@@ -1014,13 +1192,19 @@ export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata
   collectGroup('语音选项标签', () => {
     // A playback option has a separate display Label and submission Value.
     // Localize the label in the copied option template, keeping Value="other".
-    const live = uniqueFunction(metadata, 'google3/third_party/jetski/cli/model/model.liveSettingFields', 1504);
-    for (const [offset, word] of [[0x524,0xaa0003e2],[0x528,0xb27e03f8],
-      [0x52c,0xacc14430],[0x530,0xac814410],[0x534,0xacc14430],[0x538,0xac814410],
-      [0x53c,0xd1000718],[0x540,0xb5ffff78],[0x544,0xad404430],[0x548,0xad004410]]) {
-      if (buffer.readUInt32LE(live.fileOffset + offset) !== word) throw new CliCompatibilityError('CLI 语音选项显示表复制已变化');
+    const live = uniqueFunction(metadata, model + 'liveSettingFields');
+    const allocate = uniqueFunction(metadata, 'runtime.newobject');
+    const copySixOptions = [0xaa0003e2,0xb27e03f8,0xacc14430,0xac814410,0xacc14430,0xac814410,
+      0xd1000718,0xb5ffff78,0xad404430,0xad004410,0xb27f07e1];
+    const word = offset => buffer.readUInt32LE(live.fileOffset + offset);
+    const templates = [];
+    for (let offset = 4; offset + 8 + copySixOptions.length * 4 <= live.size; offset += 4) {
+      if (callTarget(word(offset - 4), live.rva + offset - 4) !== allocate.rva ||
+          !copySixOptions.every((expected,index) => word(offset + 8 + index * 4) === expected)) continue;
+      templates.push(literalAddress(buffer,metadata,live,offset,1));
     }
-    const playbackOptions = literalAddress(buffer,metadata,live,0x51c,1);
+    if (templates.length !== 1) throw new CliCompatibilityError('CLI 语音选项显示表复制已变化');
+    const [playbackOptions] = templates;
     const customValue = fileOffsetFor(metadata,playbackOptions + 5 * 48,16);
     if (buffer.readBigUInt64LE(customValue + 8) !== 5n ||
         readString(buffer,metadata,Number(buffer.readBigUInt64LE(customValue)),5) !== 'other') {
@@ -1041,19 +1225,48 @@ export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata
 /** Quota titles and descriptions arrive as server-owned strings, not literals. */
 export function collectCliUsageDisplayStrings(buffer, dictionary, metadata = inspectNativeBinary(buffer)) {
   if (Array.isArray(metadata.functions)) metadata = {...metadata, functions:new Map(metadata.functions.map(fn => [fn.name,fn]))};
-  const prefix = 'google3/third_party/jetski/cli/model/model.';
-  const upper = metadata.functions.get('strings.ToUpper');
+  const upper = metadata.functions.get('strings.ToUpper'), render = metadata.functions.get(styleRender);
+  const addOffset = word => ((word >>> 10) & 4095) * (word & 0x400000 ? 4096 : 1);
   const stackAddress = word => (word & 0xffc003ff) >>> 0; // Ignore only the 12-bit stack offset.
   const profiles = [
     // A Go string loaded as one pair and consumed directly by strings.ToUpper.
     {name:'额度分组标题', method:'renderQuotaGroup', span:16, offset:8, pointer:0, length:1,
       matches:(word,pc) => upper && !metadata.ambiguousFunctions?.has(upper.name) &&
-        stackAddress(word(0)) === 0x910003fb && stackAddress(word(4)) === 0x9140037b &&
+        stackAddress(word(0)) === 0x910003fb && [0x9100037b,0x9140037b].includes(stackAddress(word(4))) &&
         word(8) === 0xa9400760 && callTarget(word(12),pc + 12) === metadata.imageBase + upper.rva},
-    // The period is copied between two specific string slots for Style.Render.
-    {name:'额度周期标签', method:'renderQuotaGroup', span:24, offset:8, pointer:4, length:5,
-      matches:word => [0x913ffffb,0x9106677b,0xa9401764,0x913ffffb,0x9108e77b,0xa9001764]
-        .every((expected,index) => word(index * 4) === expected)},
+    {name:'额度分组标题', method:'renderQuotaGroup', span:12, offset:4, pointer:0, length:1, alternative:true,
+      matches:(word,pc) => upper && !metadata.ambiguousFunctions?.has(upper.name) &&
+        stackAddress(word(0)) === 0x910003fb && word(4) === 0xa9400760 &&
+        callTarget(word(8),pc + 8) === metadata.imageBase + upper.rva},
+    // The period is copied into a one-element []string on the stack.
+    // Style.Render receives that same destination, even when the frame grows.
+    {name:'额度周期标签', method:'renderQuotaGroup', span:88, offset:8, pointer:4, length:5,
+      matches:(word,pc) => render && !metadata.ambiguousFunctions?.has(render.name) &&
+        [0,12].every(at => opcode(word(at),0xff8003ff) === 0x910003fb &&
+          opcode(word(at+4),0xff8003ff) === 0x9100037b) &&
+        word(8) === 0xa9401764 && word(20) === 0xa9001764 &&
+        opcode(word(68),0xff8003ff) === 0x910003e0 && opcode(word(72),0xff8003ff) === 0x91000000 &&
+        addOffset(word(12)) + addOffset(word(16)) === addOffset(word(68)) + addOffset(word(72)) &&
+        word(76) === 0xb24003e1 && word(80) === 0xaa0103e2 &&
+        callTarget(word(84),pc+84) === metadata.imageBase + render.rva},
+    // The newer layout copies the same period pair into the render slice
+    // directly after checking its length.
+    {name:'额度周期标签', method:'renderQuotaGroup', span:0x8c, offset:8, pointer:3, length:4,
+      alternative:true,
+      matches:(word,pc) => render && !metadata.ambiguousFunctions?.has(render.name) &&
+        stackAddress(word(0)) === 0x910003fb && stackAddress(word(4)) === 0x9100037b &&
+        word(8) === 0xa9401363 && opcode(word(12),0xff00001f) === 0xb4000004 &&
+        stackAddress(word(16)) === 0x910003fb && word(20) === 0xa9001363 &&
+        stackAddress(word(0x7c)) === 0x910003e0 && addOffset(word(16)) === addOffset(word(0x7c)) &&
+        word(0x80) === 0xb24003e1 && word(0x84) === 0xaa0103e2 &&
+        callTarget(word(0x88),pc+0x88) === metadata.imageBase + render.rva},
+    {name:'额度周期标签', method:'renderQuotaGroup', span:0x4c, offset:4, pointer:4, length:5, alternative:true,
+      matches:(word,pc) => render && !metadata.ambiguousFunctions?.has(render.name) &&
+        stackAddress(word(0)) === 0x910003fb && word(4) === 0xa9401764 &&
+        stackAddress(word(8)) === 0x910003fb && word(12) === 0xa9001764 &&
+        stackAddress(word(0x3c)) === 0x910003e0 && addOffset(word(8)) === addOffset(word(0x3c)) &&
+        word(0x40) === 0xb24003e1 && word(0x44) === 0xaa0103e2 &&
+        callTarget(word(0x48),pc + 0x48) === metadata.imageBase + render.rva},
     // Load the pointer/length from adjacent cells of the same frame, then
     // copy them into the description to be wrapped. Both frame offsets may move.
     {name:'额度说明', method:'renderQuotaDescription', span:24, offset:12, pointer:1, length:2,
@@ -1064,7 +1277,7 @@ export function collectCliUsageDisplayStrings(buffer, dictionary, metadata = ins
   ];
   const sites = [], unsupported = [];
   for (const profile of profiles) {
-    const name = prefix + 'UsageModel.' + profile.method, fn = metadata.functions.get(name);
+    const name = usageMethod(metadata,profile.method), fn = metadata.functions.get(name);
     const matches = [];
     if (fn && !metadata.ambiguousFunctions?.has(name)) {
       for (let start = 0; start + profile.span <= fn.size; start += 4) {
@@ -1073,9 +1286,11 @@ export function collectCliUsageDisplayStrings(buffer, dictionary, metadata = ins
       }
     }
     if (matches.length !== 1) {
-      unsupported.push(profile.name);
+      if (!profile.alternative) unsupported.push(profile.name);
       continue;
     }
+    if (profile.alternative && !unsupported.includes(profile.name)) continue;
+    if (profile.alternative) unsupported.splice(unsupported.indexOf(profile.name),1);
     const start = matches[0], offset = start + profile.offset;
     sites.push({rva:fn.rva + offset, fileOffset:fn.fileOffset + offset, word:buffer.readUInt32LE(fn.fileOffset + offset),
       pointerRegister:profile.pointer, lengthRegister:profile.length, replayFirst:true,
@@ -1097,15 +1312,17 @@ export function collectCliUsageDisplayStrings(buffer, dictionary, metadata = ins
 export function collectCliSummaryNounDisplayStrings(buffer, dictionary, metadata = inspectNativeBinary(buffer)) {
   const strings = dictionary?.strings ?? dictionary;
   if (!strings || typeof strings !== 'object') throw new TypeError('CLI translations must be an object');
-  const fn = uniqueFunction(metadata, render + 'buildFoldLine', 2144), conv = uniqueFunction(metadata, 'runtime.convTstring');
-  if (buffer.readUInt32LE(fn.fileOffset + 0x588) !== 0xf94097e0 ||
-      buffer.readUInt32LE(fn.fileOffset + 0x58c) !== 0xf94043e1 ||
-      callTarget(buffer.readUInt32LE(fn.fileOffset + 0x590), metadata.imageBase + fn.rva + 0x590) !== metadata.imageBase + conv.rva) {
+  const fn = uniqueFunction(metadata, render + 'buildFoldLine'), conv = uniqueFunction(metadata, 'runtime.convTstring');
+  const layout = {2144:[0x58c,0xf94043e1],2128:[0x588,0xf94047e1]}[fn.size];
+  const [offset, word] = layout ?? [];
+  if (!layout || buffer.readUInt32LE(fn.fileOffset + offset - 4) !== 0xf94097e0 ||
+      buffer.readUInt32LE(fn.fileOffset + offset) !== word ||
+      callTarget(buffer.readUInt32LE(fn.fileOffset + offset + 4), fn.rva + offset + 4) !== conv.rva) {
     throw new CliCompatibilityError('CLI 聚合计数名词显示入口已变化');
   }
   const sources = new Map(Object.entries(strings).filter(([key,value]) => key.startsWith('cli-noun:') && typeof value === 'string' && value)
     .map(([key,value]) => [key.slice(9),value]));
-  const site = {rva:fn.rva + 0x58c, fileOffset:fn.fileOffset + 0x58c, word:0xf94043e1,
+  const site = {rva:fn.rva + offset, fileOffset:fn.fileOffset + offset, word,
     pointerRegister:0, lengthRegister:1, replayFirst:true};
   return {imageBase:metadata.imageBase, entries:collectCliLiteralEntries(buffer,metadata,sources), sites:[site]};
 }
@@ -1142,9 +1359,8 @@ export function applyCliStatusLocalizationPatches(buffer, plan, allocateString, 
       codeBytes += code.length;
     }
     if (codeBytes > options.capacity) throw new CliCompatibilityError('CLI 显示列宽代码区不足');
-    if (options.codeFileOffset < 0 || options.codeFileOffset + codeBytes > buffer.length ||
-        buffer.subarray(options.codeFileOffset,options.codeFileOffset + codeBytes).some(byte => byte !== 0)) {
-      throw new Error('CLI 显示列宽代码区不足或不是空白');
+    if (options.codeFileOffset < 0 || options.codeFileOffset + codeBytes > buffer.length) {
+      throw new Error('CLI 显示列宽代码区超出文件');
     }
   }
   const writes = new Map();

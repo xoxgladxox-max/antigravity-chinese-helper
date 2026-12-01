@@ -1,10 +1,10 @@
 # Antigravity 汉化助手
 
-支持 **macOS 菜单栏** 与 **Windows 系统托盘** 的 Antigravity 汉化助手，通过 Antigravity 的本机调试接口加载中文界面，支持图标一键启动、随应用自动连接、轻量词库热更新、自动中文会话标题、额度重置倒计时、上下文用量显示，以及主代理与子代理的用量统计。运行时版本 **0.3.46**。
+支持 **macOS 菜单栏** 与 **Windows 系统托盘** 的 Antigravity 汉化助手，通过 Antigravity 的本机调试接口加载中文界面，支持图标一键启动、随应用自动连接、轻量词库热更新、自动中文会话标题、额度重置倒计时、上下文用量显示，以及主代理与子代理的用量统计。运行时版本 **0.3.48**。
 
 > **Windows 10 / 11 独立维护仓库**：本 Fork（`xoxgladxox-max/antigravity-chinese-helper`）独立维护 Windows 移植版及额外增强功能（编排器额度显示修复、一键 `/compact` 压缩与按需只读摘要查看），免编译安装包请前往 [Releases](https://github.com/xoxgladxox-max/antigravity-chinese-helper/releases) 下载。macOS 原版请见上游仓库 [`lurenxing628/antigravity-chinese-helper`](https://github.com/lurenxing628/antigravity-chinese-helper)。
 
-界面汉化已验证于 macOS arm64 上的 **Antigravity App 2.29.0、2.31.1、2.31.2、2.33.0** 与 Windows x64 上的 **2.33.0、2.34.0、2.35.2**。已对照 **2.34.0** 的界面资源补齐模型菜单、编排器、发送快捷键和其他新增文案。上下文预算使用 Antigravity 官方配置，助手保留用量和额度显示。
+界面汉化已验证于 macOS arm64 上的 **Antigravity App 2.29.0、2.31.1、2.31.2、2.33.0** 与 Windows x64 上的 **2.33.0、2.34.0、2.35.2、2.37.0**。已对照 **2.34.0** 的界面资源补齐模型菜单、编排器、发送快捷键和其他新增文案。已在 **2.37.0** 实测设置搜索、项目删除标题和权限来源徽标，并补齐远程会话、自动化和 Swarm 留言历史的文案。上下文预算使用 Antigravity 官方配置，助手保留用量和额度显示。
 
 ## 功能一览
 
@@ -21,7 +21,7 @@
 
 ## CLI 汉化与显示
 
-已验证 **Antigravity CLI `1.5.9`、`1.5.10`、`1.5.11`、`1.5.12`、`1.5.13` / macOS arm64**。日常直接运行 `agy-zh`。
+已验证 **Antigravity CLI `1.5.9`、`1.5.10`、`1.5.11`、`1.5.12`、`1.5.13`、`1.5.14`、`1.5.16`、`1.5.17`、`1.5.18`、`1.5.21` / macOS arm64**。日常直接运行 `agy-zh`。
 
 ```sh
 ./安装CLI汉化.command
@@ -30,9 +30,9 @@ agy-zh
 
 安装器创建 `~/.local/bin/agy-zh`，同时提供 `agyzh`、`agyz` 两个别名，三个入口共用词库。CLI 与桌面版以项目中的 `runtime/translations.json` 为同一词库来源，但各自安装的词库副本独立；更新 CLI 词库需重新运行 CLI 安装器。帮助页、快捷键说明、模式提示、生成状态、使用提示和工具摘要在终端排版前转换为中文；设置标签和选项值在显示时转换，列表计数与上下文用量在原生格式化前翻译，系统公告在公告组件中匹配译文。命令、快捷键和选项保持原有操作方式。
 
-协作群汉化覆盖 `/swarm` 补全说明、`/swarm board` 的成员与留言、会话状态行和工具摘要。子代理汉化覆盖 `/agents` 的列表与详情、运行卡、状态栏计数，以及审批和提问操作。
+协作群汉化覆盖 `/swarm` 补全说明、打开实时看板的命令和快捷键提示、`/swarm board` 的成员与留言、会话状态行和工具摘要。子代理汉化覆盖 `/agents` 的列表与详情、运行卡、状态栏计数，以及审批和提问操作。`/btw` 的工具动作、调用计数和取消提示也会显示中文，路径、命令、工具结果保留原内容。
 
-`agy-zh changelog` 和交互界面的 `/changelog` 都能查看中文发行说明。CLI 1.5.13 的内置历史共 1,114 条。MCP 和插件管理命令会翻译给人阅读的列表、状态和校验提示，JSON 输出保留官方格式。
+`agy-zh changelog` 和交互界面的 `/changelog` 都能查看中文发行说明，译文已覆盖至 1.5.21。`/usage` 的额度刷新倒计时、`/model` 的编排器与底部快捷键提示，以及终端里的额度和预付余额提示均有中文。自动压缩阈值、多方案提示和步骤列表也有中文。对话管理、MCP 和插件管理命令会翻译给人阅读的帮助、列表和提示，JSON 输出保留官方格式。
 
 `agy-zh --help` 查看助手用法，`agy-zh -- --help` 查看官方命令的中文帮助，也可用 `agy-zh mcp add --help` 等查看子命令说明。`agy-zh --collect-cli` 列出当前二进制里识别到的文案、缺词和还需适配的显示入口。
 
@@ -76,7 +76,7 @@ cd antigravity-chinese-helper
 
 - **桌面汉化与自动恢复（`安装汉化助手.cmd`）**：将运行文件与 `Antigravity汉化助手.exe` 部署到 `%LOCALAPPDATA%\AntigravityChineseHelper\application\`，创建桌面与开始菜单快捷方式，并在当前用户注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 注册随 Antigravity 启动的轻量监听进程（双击 `关闭自动启动.cmd` 可随时注销）。官方安装包和更新器保持原样；若从官方图标打开或升级重启后未开启本机调试接口，托盘助手会自动请求一次正常退出并带本机调试端口重新拉起（也可在托盘菜单选择“重新启动并汉化”），连接主窗口后自动为新会话和临时问题生成中文标题。
 - **自定义路径环境变量（可选）**：若 Antigravity 安装在非默认目录，可设置 `ANTIGRAVITY_APP_PATH` 指向 `Antigravity.exe`；若用户数据目录自定义，可设置 `ANTIGRAVITY_DATA_DIR`。
-- **CLI 状态栏与命令翻译安装（`安装CLI汉化.cmd`）**：在 `%USERPROFILE%\.local\bin` 生成 `agy-zh.cmd`、`agyzh.cmd`、`agyz.cmd` 并自动加入用户 `PATH`。Windows 下不修改 `agy.exe` 原二进制，提供完整的两行中文会话统计与额度状态栏、`agy-zh -- --help` 与子命令中文帮助、`agy-zh changelog` 中文发行说明，以及 `mcp` / `plugin` 管理命令的中文列表输出。
+- **CLI 状态栏与命令翻译安装（`安装CLI汉化.cmd`）**：在 `%USERPROFILE%\.local\bin` 生成 `agy-zh.cmd`、`agyzh.cmd`、`agyz.cmd` 并自动加入用户 `PATH`。Windows 下不修改 `agy.exe` 原二进制，提供完整的两行中文会话统计与额度状态栏、`agy-zh -- --help` 与子命令中文帮助、`agy-zh changelog` 中文发行说明，以及 `conversations` / `mcp` / `plugin` 管理命令的中文列表与提示输出。
 
 ### macOS
 

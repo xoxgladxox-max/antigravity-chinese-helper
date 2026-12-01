@@ -1,4 +1,5 @@
 const subcommandHelp = new Map([
+  ['conversations', new Set(['list', 'clean', 'compact'])],
   ['mcp', new Set(['add', 'remove', 'list', 'enable', 'disable'])],
   ['plugin', new Set(['validate'])],
   ['plugins', new Set(['validate'])],
@@ -57,6 +58,7 @@ const sections = {
   'Flags:': '选项：',
   'Notes:': '说明：',
 };
+const conversationsDescription = 'Manage saved conversations (list, clean, compact)';
 const text = {
   'Path where structured sandbox proxy audit logs (JSONL) will be emitted; disabled if empty': '沙盒代理结构化审计日志（JSONL）的保存路径。留空时关闭审计日志',
   'Emit ALLOW decisions in structured sandbox proxy audit logs': '在沙盒代理的结构化审计日志中记录 ALLOW（允许）决定',
@@ -211,14 +213,14 @@ function translateDescription(original, strings) {
 /** The native usage screen passes heap-assembled descriptions (including the mode choices). */
 export function nativeUsageDescriptions(dictionary) {
   const strings = dictionary?.strings ?? dictionary;
-  const known = new Set([...Object.keys(text), 'Short alias for --continue', 'Short alias for --print',
-    'Short alias for --prompt-interactive', 'Alias for --print', 'Alias for plugin']);
+  const known = new Set([...Object.keys(text), conversationsDescription, 'Short alias for --continue', 'Short alias for --print',
+    'Short alias for --prompt-interactive', 'Short alias for --conversation', 'Alias for --conversation', 'Alias for --print', 'Alias for plugin']);
   return [...known].map(original => ({original, translated:translateDescription(original, strings),
     sourceLength:Buffer.byteLength(original)}));
 }
 
 /** Localize native help prose while keeping command syntax and examples literal. */
-export function localizeCliNativeHelp(output, dictionary) {
+export function localizeCliNativeHelp(output, dictionary, translateDiagnostic) {
   if (!/^(?:Usage: |Usage of |Error: |flag: no flags match help pattern )/.test(output)) return output;
   const strings = dictionary?.strings ?? dictionary;
   // Full help prints -flag=default: description, with unindented continuation lines.
@@ -235,12 +237,13 @@ export function localizeCliNativeHelp(output, dictionary) {
       inExamples = line === 'Examples:';
       return sections[line];
     }
+    if (line.startsWith('Error: unknown subcommand: ')) return `错误，未知子命令：${line.slice(27)}`;
+    if (line.startsWith('Error: usage: ')) return `错误，用法：${line.slice(14)}`;
+    if (line.startsWith('Error: ') && translateDiagnostic) return translateDiagnostic(line, true);
     if (inExamples) return line;
     if (line.startsWith('Usage: ')) return `用法：${line.slice(7)}`;
     const usage = /^Usage of (.+):$/.exec(line);
     if (usage) return `${usage[1]} 用法：`;
-    if (line.startsWith('Error: unknown subcommand: ')) return `错误，未知子命令：${line.slice(27)}`;
-    if (line.startsWith('Error: usage: ')) return `错误，用法：${line.slice(14)}`;
     const unmatched = /^flag: no flags match help pattern (.+)$/.exec(line);
     if (unmatched) return `找不到与 ${unmatched[1]} 匹配的选项。`;
     const [,indent,content] = /^([ \t]*)(.*)$/.exec(line);

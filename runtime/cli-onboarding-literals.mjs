@@ -1,5 +1,5 @@
 import { CliCompatibilityError } from './cli-compatibility.mjs';
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralGroup, relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 
 const onboarding = 'google3/third_party/jetski/cli/onboarding/onboarding.';
 const wizard = onboarding + 'OnboardingModel.';
@@ -14,10 +14,10 @@ const rendered = (name, original, register, call) => ({
   name, literals:[[0,8,register,register+1,original]], verifiedCalls:[[call,style]],
 });
 // The style argument copy can gain an instruction when Go's stack frame grows.
-function renderButton(name, label, register) {
-  return {name, literals:[[0,8,register,register+1,label]],
+function renderButton(name, label, ...registers) {
+  return {name, layouts:registers.map(register => ({literals:[[0,8,register,register+1,label]]})),
     resolve(buffer, metadata, profile) {
-      const located = relocateStatusLiteralGroup(buffer, metadata, profile);
+      const located = relocateStatusLiteralLayouts(buffer, metadata, profile);
       const fn = metadata.functions.get(name), target = metadata.functions.get(style);
       const start = located.literals[0][0];
       for (let offset = start + 12; offset + 4 <= fn.size && offset <= start + 0x58; offset += 4) {
@@ -86,8 +86,9 @@ export const cliOnboardingLiteralProfiles = [
       return relocateStatusLiteralGroup(buffer,metadata,profile);
     }},
   {name:consent,literals:[[0,8,0,1,analyticsNotice,28]]},
-  {name:consent,literals:[[0x2ac,0x290,1,2,securityNotice],[0x2c8,0x2c4,5,2,securityNotice]],
-    verifiedCalls:[[0x2b4,'runtime.concatstring3']]},
+  {name:consent,resolve:relocateStatusLiteralLayouts,
+    layouts:[2,4].map(register => ({literals:[[0,-28,1,2,securityNotice],[28,24,5,register,securityNotice]]})),
+    verifiedCalls:[[8,'runtime.concatstring3']]},
   rendered(consent,'Terms of Service & Data Use',3,0x58),
   {name:consent,literals:[[0,8,0,1,'Yes, I agree to help improve %s by allowing',28]]},
   {name:consent,literals:[[0,8,0,1,'subject to the Google %s Terms of Service',28]]},
@@ -102,6 +103,6 @@ export const cliOnboardingLiteralProfiles = [
     ['Terms of Service: https://antigravity.google/terms',4,20,onboarding+'hangingWrap'],
     ['Privacy Policy: https://policies.google.com/privacy',4,20,onboarding+'hangingWrap']].map(([text,reg,at,consumer]) =>
       ({name:consent,literals:[[0,8,reg,reg+1,text]],verifiedCalls:[[at,consumer]]})),
-  ...[['[Previous]',2],['Previous',3],['[Done]',3],['Done',3]].map(([text,reg]) =>
-    renderButton(wizard+'footerSecurityNotice',text,reg)),
+  ...[['[Previous]',2,1],['Previous',3],['[Done]',3],['Done',3]].map(([text,...registers]) =>
+    renderButton(wizard+'footerSecurityNotice',text,...registers)),
 ].map(profile => ({resolve:relocateStatusLiteralGroup,optional:true,...profile}));
