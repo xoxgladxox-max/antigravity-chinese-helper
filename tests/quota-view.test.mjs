@@ -426,13 +426,14 @@ test('compaction summary dialog renders LimCode-style metadata, summary text, sw
   f.view.update({
     compact:{enabled:true, busy:false, justCompacted:false, reason:'点击立即压缩当前对话历史'},
     compactions:{steps:[10, 24], selectedStep:24, entry:{
-      status:'ready', stepIndex:24, checkpointIndex:2, includedStart:10, includedEnd:23,
+      status:'ready', stepIndex:24, checkpointIndex:0, includedStart:10, includedEnd:23,
       createdAtMs:new Date(2026, 10, 27, 5, 12, 0).getTime(),
       usage:{input:1500, cache:500, output:200},
       sessionSummary:'保留核心上下文与任务进度'
     }}
   });
   assert.equal(button.children[0].textContent, '压缩');
+  assert.match(f.element('compaction-summary-subtitle').textContent, /检查点 #1/);
   assert.match(content.textContent, /\[Context Summary\][\s\S]*保留核心上下文与任务进度/);
   assert.equal(prev.disabled, false);
   assert.equal(next.disabled, true);
@@ -453,6 +454,18 @@ test('compaction summary dialog renders LimCode-style metadata, summary text, sw
 
   prev.emit('click', {bubbles:true});
   assert.deepEqual(selectedCalls.at(-1), {step:10, options:undefined});
+
+  f.view.update({
+    compactions:{steps:[10, 24], selectedStep:10, entry:{
+      status:'ready', stepIndex:10, checkpointIndex:0, cleared:true,
+      createdAtMs:new Date(2026, 10, 27, 5, 0, 0).getTime(),
+      usage:{input:1000, cache:200, output:100}
+    }}
+  });
+  assert.equal(f.element('compaction-summary-state').textContent, '已清理');
+  assert.match(content.textContent, /已被客户端自动清理摘要正文/);
+  assert.equal(copy.disabled, true);
+  assert.equal(retry.hidden, true);
 
   f.view.update({
     compactions:{steps:[10, 24], selectedStep:10, entry:{status:'error', stepIndex:10, error:'读取压缩摘要失败'}}

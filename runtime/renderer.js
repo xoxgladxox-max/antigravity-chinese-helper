@@ -825,7 +825,7 @@
     return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   }
   function compactionSummaryText(entry) {
-    if (!entry || entry.status !== 'ready') return '';
+    if (!entry || entry.status !== 'ready' || entry.cleared) return '';
     const sections = [];
     if (entry.sessionSummary) sections.push(entry.sessionSummary);
     if (entry.userIntent) sections.push(`## 用户意图\n${entry.userIntent}`);
@@ -847,6 +847,7 @@
         checkpointIndex: entry.checkpointIndex ?? null,
         includedStart: entry.includedStart ?? null,
         includedEnd: entry.includedEnd ?? null,
+        cleared: entry.cleared === true,
         intentOnly: entry.intentOnly === true,
         failed: entry.failed === true,
         fallback: entry.fallback === true,
@@ -861,7 +862,7 @@
     };
   }
   const compactionEntryKeys = ['status', 'stepIndex', 'checkpointIndex', 'includedStart', 'includedEnd',
-    'intentOnly', 'failed', 'fallback', 'sessionSummary', 'userIntent', 'codeChangeSummary', 'memorySummary', 'createdAtMs', 'error'];
+    'cleared', 'intentOnly', 'failed', 'fallback', 'sessionSummary', 'userIntent', 'codeChangeSummary', 'memorySummary', 'createdAtMs', 'error'];
   const sameUsage = (a, b) => a === b || Boolean(a && b && a.input === b.input && a.cache === b.cache && a.output === b.output);
   const sameCompactions = (a, b) => Boolean(a && b && a.selectedStep === b.selectedStep &&
     a.steps.length === b.steps.length && a.steps.every((step, i) => step === b.steps[i]) &&
@@ -886,19 +887,21 @@
     summaryNext.hidden = count <= 1;
     summaryPrev.disabled = selectedIndex === 0;
     summaryNext.disabled = selectedIndex === count - 1;
-    const checkpointPart = entry?.checkpointIndex ? `检查点 #${entry.checkpointIndex}` : '';
+    const checkpointNumber = typeof entry?.checkpointIndex === 'number' && entry.checkpointIndex >= 0 ? entry.checkpointIndex + 1 : null;
+    const checkpointPart = checkpointNumber !== null ? `检查点 #${checkpointNumber}` : '';
     const rangePart = entry?.includedStart != null && entry?.includedEnd != null
       ? `步骤 ${entry.includedStart}–${entry.includedEnd}`
       : `步骤 #${compactions.selectedStep}`;
     writeText(summarySubtitle, [`第 ${ordinal} / ${count} 次`, checkpointPart, rangePart].filter(Boolean).join(' · '));
-    writeAttribute(summaryState, 'data-state', status === 'error' ? 'error' : status === 'loading' ? 'loading' : 'ready');
-    writeText(summaryState, status === 'error' ? '读取失败' : status === 'loading' ? '读取中' : entry?.failed ? '摘要失败' : '已完成');
+    writeAttribute(summaryState, 'data-state', status === 'error' ? 'error' : status === 'loading' ? 'loading' : entry?.cleared ? 'cleared' : 'ready');
+    writeText(summaryState, status === 'error' ? '读取失败' : status === 'loading' ? '读取中' : entry?.cleared ? '已清理' : entry?.failed ? '摘要失败' : '已完成');
     writeText(summaryMeta.record, checkpointPart ? `${checkpointPart}（第 ${ordinal} / ${count} 次）` : `第 ${ordinal} / ${count} 次`);
     writeText(summaryMeta.createdAt, formatCompactionTime(entry?.createdAtMs));
     writeText(summaryMeta.steps, entry?.includedStart != null && entry?.includedEnd != null
       ? `步骤 ${entry.includedStart} – ${entry.includedEnd}（共 ${Math.max(0, entry.includedEnd - entry.includedStart + 1)} 步）`
       : `步骤 #${compactions.selectedStep}`);
     const modeText = !entry || status !== 'ready' ? '—'
+      : entry.cleared ? '历史已清理'
       : entry.failed ? '模型摘要失败'
       : entry.fallback ? '备用摘要'
       : entry.intentOnly ? '仅保留意图'
@@ -910,7 +913,9 @@
     currentSummaryText = text;
     if (status === 'loading') writeText(summaryContent, '正在读取压缩摘要…');
     else if (status === 'error') writeText(summaryContent, entry?.error || '读取压缩摘要失败');
-    else if (status === 'ready') writeText(summaryContent, text || '该检查点未返回压缩摘要正文。');
+    else if (status === 'ready') writeText(summaryContent, entry?.cleared
+      ? '该早期检查点因对话轨迹超过体积上限（约 19 MB），已被客户端自动清理摘要正文，仅保留时间与消耗记录。'
+      : (text || '该检查点未返回压缩摘要正文。'));
     else writeText(summaryContent, '点击“摘要”按需读取该次压缩内容…');
     summaryCopy.disabled = !text;
     summaryRetry.hidden = status !== 'error';
@@ -2141,11 +2146,17 @@
         break;
       }
     }
+    const cwu = state?.contextWindowUsage;
+    const compactedTokens = cwu?.estimatedAfterCompaction === true ? count(cwu.estimatedTokensUsed) : null;
+    const compactedLastStep = cwu?.estimatedAfterCompaction === true ? positive(cwu.lastStepIndex) : null;
+    const compactedUsage = compactedTokens !== null ? {
+      generation:(count(cwu.generatorMetadataIndex) ?? 0) + 1,
+      used:compactedTokens,
+      maxContext:positive(cwu.maxContextTokens),
+    } : null;
     const inlineCheckpoints = new Map();
     const compactedSet = new Set();
-    for (const index of state?.compactionInfo?.compactedAtStepIndices ?? []) {
-      if (Number.isInteger(index) && index >= 0) compactedSet.add(index);
-    }
+    if (compactedLastStep !== null) compactedSet.add(compactedLastStep);
     for (let i = 0; i < steps.length; i++) {
       if (steps[i]?.step?.case === 'checkpoint') {
         const index = start + i;
@@ -2161,7 +2172,7 @@
     };
     return {id:state?.conversationId, trajectoryId:slice.trajectoryId || null, generation:count(slice.totalGeneratorMetadataLength) ?? 0,
       stepCount:count(slice.totalStepsLength) ?? steps.length,
-      generator, usage:latestUsage, idle:state?.fullyIdle === true, compacting:state?.activeHook?.hookName === 'context_summary',
+      generator, usage:latestUsage, compactedUsage, idle:state?.fullyIdle === true, compacting:state?.activeHook?.hookName === 'context_summary',
       hasTrajectory:Boolean(state?.trajectorySlice), compactedSteps, inlineCheckpoints,
       cost:costParts(state?.costSummary?.total?.cumulativeTotal), subagentCost:costParts(state?.costSummary?.total?.subagent)};
   }
@@ -2170,27 +2181,48 @@
     const ms = Number(ts.seconds ?? 0) * 1000 + Number(ts.nanos ?? 0) / 1000000;
     return Number.isFinite(ms) && ms > 0 ? ms : null;
   }
-  function parseCheckpointStep(step, stepIndex) {
-    if (step?.step?.case !== 'checkpoint' || !step.step.value) return null;
-    const value = step.step.value;
-    return {
-      stepIndex,
-      checkpointIndex: positive(value.checkpointIndex),
-      includedStart: count(value.includedStepIndexStart),
-      includedEnd: count(value.includedStepIndexEnd),
-      intentOnly: value.intentOnly === true,
-      failed: value.modelSummarizationFailed === true,
-      fallback: value.usedFallbackSummary === true,
-      sessionSummary: typeof value.sessionSummary === 'string' ? value.sessionSummary.trim() : '',
-      userIntent: typeof value.userIntent === 'string' ? value.userIntent.trim() : '',
-      codeChangeSummary: typeof value.codeChangeSummary === 'string' ? value.codeChangeSummary.trim() : '',
-      memorySummary: typeof value.memorySummary === 'string' ? value.memorySummary.trim() : '',
-      createdAtMs: timestampMs(step.metadata?.createdAt),
-      usage: usageParts(step.metadata?.modelUsage),
-    };
+  function parseCheckpointStep(step, stepIndex, fallbackCheckpointIndex = null) {
+    if (step?.step?.case === 'checkpoint' && step.step.value) {
+      const value = step.step.value;
+      return {
+        cleared: false,
+        stepIndex,
+        checkpointIndex: count(value.checkpointIndex) ?? fallbackCheckpointIndex,
+        includedStart: count(value.includedStepIndexStart),
+        includedEnd: count(value.includedStepIndexEnd),
+        intentOnly: value.intentOnly === true,
+        failed: value.modelSummarizationFailed === true,
+        fallback: value.usedFallbackSummary === true,
+        sessionSummary: typeof value.sessionSummary === 'string' ? value.sessionSummary.trim() : '',
+        userIntent: typeof value.userIntent === 'string' ? value.userIntent.trim() : '',
+        codeChangeSummary: typeof value.codeChangeSummary === 'string' ? value.codeChangeSummary.trim() : '',
+        memorySummary: typeof value.memorySummary === 'string' ? value.memorySummary.trim() : '',
+        createdAtMs: timestampMs(step.metadata?.createdAt),
+        usage: usageParts(step.metadata?.modelUsage),
+      };
+    }
+    if (step?.type === 23 && step?.status === 5) {
+      return {
+        cleared: true,
+        stepIndex,
+        checkpointIndex: fallbackCheckpointIndex,
+        includedStart: null,
+        includedEnd: null,
+        intentOnly: false,
+        failed: false,
+        fallback: false,
+        sessionSummary: '',
+        userIntent: '',
+        codeChangeSummary: '',
+        memorySummary: '',
+        createdAtMs: timestampMs(step.metadata?.createdAt),
+        usage: usageParts(step.metadata?.modelUsage),
+      };
+    }
+    return null;
   }
   function hasCheckpointContent(parsed) {
-    return Boolean(parsed && (parsed.sessionSummary || parsed.userIntent || parsed.codeChangeSummary || parsed.memorySummary));
+    return Boolean(parsed && (parsed.cleared || parsed.sessionSummary || parsed.userIntent || parsed.codeChangeSummary || parsed.memorySummary));
   }
   function clearCompactedNotice(instance) {
     if (instance.compactedNoticeTimer !== null) {
@@ -2203,23 +2235,41 @@
     instance.compactionCache.clear();
     instance.selectedCompactionStep = null;
     instance.compactionTrackedId = null;
-    instance.knownCompactedCount = null;
+    instance.compactionBaselineGen = 0;
+    instance.compactionMaxStep = -1;
+  }
+  function compactedStepsFor(instance, next = instance.state) {
+    if (!next?.hasTrajectory) return [];
+    const merged = new Set(instance.checkpoints.keys());
+    for (const step of next.compactedSteps ?? []) merged.add(step);
+    return [...merged].sort((a, b) => a - b);
+  }
+  function recordGeneratorCheckpoint(instance, history, generator, genIndex) {
+    const startMeta = generator?.metadata?.case === 'chatModel' ? generator.metadata.value?.chatStartMetadata : null;
+    const startStep = positive(startMeta?.startStepIndex);
+    if (startStep === null || (startMeta.checkpointIndex ?? 0) < 0) return;
+    history.checkpoints.set(startStep, count(startMeta.checkpointIndex));
+    if (history === instance && instance.compactionTrackedId === history.state?.id && genIndex < instance.compactionBaselineGen) {
+      instance.compactionMaxStep = Math.max(instance.compactionMaxStep, startStep);
+    }
   }
   function syncCompactions(instance, next) {
-    if (!next.hasTrajectory || !next.id || next.id === '_new') {
+    if (!next?.hasTrajectory || !next.id || next.id === '_new') {
       resetCompactions(instance);
       return;
     }
+    const steps = compactedStepsFor(instance, next);
     if (instance.compactionTrackedId !== next.id) {
       resetCompactions(instance);
       instance.compactionTrackedId = next.id;
-      instance.knownCompactedCount = next.compactedSteps.length;
-      instance.selectedCompactionStep = next.compactedSteps.at(-1) ?? null;
+      instance.compactionBaselineGen = next.generation;
+      instance.compactionMaxStep = steps.at(-1) ?? -1;
+      instance.selectedCompactionStep = steps.at(-1) ?? null;
       return;
     }
-    if (next.compactedSteps.length > instance.knownCompactedCount) {
-      instance.knownCompactedCount = next.compactedSteps.length;
-      const latest = next.compactedSteps.at(-1);
+    const latest = steps.at(-1) ?? -1;
+    if (latest > instance.compactionMaxStep) {
+      instance.compactionMaxStep = latest;
       instance.compactionCache.delete(`${next.id}:${latest}`);
       instance.selectedCompactionStep = latest;
       clearCompactedNotice(instance);
@@ -2227,12 +2277,12 @@
         instance.compactedNoticeTimer = null;
         if (!stopped && !instance.disposed) render(instance);
       }, 3000);
-    } else if (next.compactedSteps.length < instance.knownCompactedCount) {
-      instance.knownCompactedCount = next.compactedSteps.length;
+    } else if (latest < instance.compactionMaxStep) {
+      instance.compactionMaxStep = latest;
       instance.compactionCache.clear();
     }
-    if (!next.compactedSteps.includes(instance.selectedCompactionStep)) {
-      instance.selectedCompactionStep = next.compactedSteps.at(-1) ?? null;
+    if (!steps.includes(instance.selectedCompactionStep)) {
+      instance.selectedCompactionStep = steps.at(-1) ?? null;
     }
   }
   function disposeSubscription(subscription) {
@@ -2242,7 +2292,7 @@
   function createHistory() {
     return {state:null, record:null, revision:0, disposed:false,
       wanted:null, requested:null, completedRequest:null, requestedKeys:new Set(), requestBase:null, inFlight:false,
-      usageHistory:new Map(), usageRevision:0, historyNext:0, historyReady:false, historyStats:null,
+      usageHistory:new Map(), checkpoints:new Map(), usageRevision:0, historyNext:0, historyReady:false, historyStats:null,
       cacheClient:null, cacheId:null, cachedSnapshot:null, cachedUsageRevision:-1,
       trajectoryId:null, knownGeneration:null, lastMetrics:null, lastSubagentMetrics:null};
   }
@@ -2250,7 +2300,7 @@
     history.revision++;
     history.state = history.record = history.wanted = history.requested = history.completedRequest = history.requestBase = null;
     history.requestedKeys.clear(); history.inFlight = false;
-    history.usageHistory.clear(); history.usageRevision = 0;
+    history.usageHistory.clear(); history.checkpoints.clear(); history.usageRevision = 0;
     history.historyNext = 0; history.historyReady = false; history.historyStats = null;
     history.cacheClient = history.cacheId = history.cachedSnapshot = history.trajectoryId = history.knownGeneration = null;
     history.cachedUsageRevision = -1;
@@ -2280,6 +2330,7 @@
       history.cacheClient = instance.client; history.cacheId = id;
       if (saved) {
         history.usageHistory = numericHistory(saved.usageHistory);
+        history.checkpoints = new Map(saved.checkpoints);
         history.historyNext = saved.historyNext; history.historyReady = saved.historyReady;
         history.trajectoryId = saved.trajectoryId; history.knownGeneration = saved.generation;
         history.lastMetrics = saved.metrics ? {...saved.metrics} : saved.historyReady && saved.historyNext >= saved.generation
@@ -2301,6 +2352,7 @@
     const usageHistory = previous === history.cachedSnapshot && history.cachedUsageRevision === history.usageRevision
       ? previous.usageHistory : numericHistory(history.usageHistory);
     const saved = {generation:history.knownGeneration,trajectoryId:history.trajectoryId,usageHistory,
+      checkpoints:new Map(history.checkpoints),
       historyNext:history.historyNext,historyReady:history.historyReady,
       metrics:history.lastMetrics ? {...history.lastMetrics} : previous?.metrics ?? null,
       subagentMetrics:history.lastSubagentMetrics ? {...history.lastSubagentMetrics} : null,
@@ -2458,7 +2510,7 @@
   async function selectCompaction(instance, stepIndex, {force = false} = {}) {
     if (stopped || instance.disposed) return null;
     const state = instance.state;
-    const steps = state?.compactedSteps ?? [];
+    const steps = compactedStepsFor(instance);
     const targetStep = typeof stepIndex === 'number' && steps.includes(stepIndex)
       ? stepIndex : instance.selectedCompactionStep ?? steps.at(-1) ?? null;
     if (targetStep === null || !state?.id || state.id === '_new') return null;
@@ -2470,9 +2522,10 @@
       render(instance);
       return cached;
     }
+    const fallbackIndex = instance.checkpoints.get(targetStep) ?? null;
     const inlineStep = state.inlineCheckpoints?.get(targetStep);
     if (inlineStep) {
-      const parsed = parseCheckpointStep(inlineStep, targetStep);
+      const parsed = parseCheckpointStep(inlineStep, targetStep, fallbackIndex);
       if (hasCheckpointContent(parsed)) {
         const entry = {status:'ready', ...parsed, error:null};
         instance.compactionCache.set(key, entry);
@@ -2494,8 +2547,7 @@
       const response = await instance.client.getCascadeTrajectorySteps({cascadeId, stepOffset:targetStep, trajectoryVerbosity:3});
       if (!valid(instance, epoch) || instance.state?.id !== cascadeId || instance.compactionCache.get(key) !== pending) return null;
       const list = response?.steps ?? [];
-      const matched = list[0]?.step?.case === 'checkpoint' ? list[0] : null;
-      const parsed = parseCheckpointStep(matched, targetStep);
+      const parsed = parseCheckpointStep(list[0], targetStep, fallbackIndex);
       const entry = parsed
         ? {status:'ready', ...parsed, error:null}
         : {status:'error', stepIndex:targetStep, error:'未在轨迹中找到该次压缩记录'};
@@ -2547,7 +2599,7 @@
       ...(contextOverridesEnabled ? {setContextLimit:tokens => setContextLimit(instance, tokens)} : {})});
     instance = {...createHistory(), anchor, view, provider:null, client:null, selected:null, subscription:null,
       summaryStore:null, summarySubscription:null, agentRegistry:null, subagents:new Map(),
-      compactionCache:new Map(), selectedCompactionStep:null, compactionTrackedId:null, knownCompactedCount:null, compactedNoticeTimer:null,
+      compactionCache:new Map(), selectedCompactionStep:null, compactionTrackedId:null, compactionBaselineGen:0, compactionMaxStep:-1, compactedNoticeTimer:null,
       epoch:0, queued:false, compactingPending:false, compactQueued:false, models:null, config:null, lastError:null, snapshot:null};
     instances.set(anchor, instance);
     rebind(instance);
@@ -2560,11 +2612,13 @@
   function render(instance) {
     if (instance.disposed) return;
     const state = instance.state, record = instance.record;
+    const compactedUsage = state?.compactedUsage ?? null;
     const modelId = record?.model ?? selectedModel(instance);
     const model = instance.models?.get(String(modelId));
     const capacity = record?.customCapacity ?? model?.capacity ?? null;
     const config = instance.config;
-    const maxContext = record?.maxContext ?? positive(instance.anchor.getAttribute('data-context-window'));
+    const actualMaxContext = record?.maxContext ?? compactedUsage?.maxContext ?? null;
+    const maxContext = actualMaxContext ?? positive(instance.anchor.getAttribute('data-context-window'));
     const output = config?.output ?? null;
     // Native ClampCheckpointConfigForModelInfo clamps checkpoint.maxTokenLimit
     // to model capacity minus the planner output limit. The converter then uses
@@ -2572,7 +2626,7 @@
     // subtracted from that budget. Respect the actual request window as well.
     // Returned metadata is the budget of that actual call, including a saved
     // checkpoint override. Future settings must never rewrite this history.
-    let compaction = config?.enabled ? record?.maxContext ?? config.limit : null;
+    let compaction = config?.enabled ? actualMaxContext ?? config.limit : null;
     if (compaction !== null) {
       if (capacity !== null) compaction = Math.min(compaction, Math.max(0, capacity - (output ?? 0)));
       if (maxContext !== null) compaction = Math.min(compaction, maxContext);
@@ -2582,12 +2636,16 @@
         (state.usage.model === undefined || String(state.usage.model) === String(modelId))) used = state.usage.total;
     const estimated = used === null && record?.estimated !== null && record?.estimated !== undefined;
     if (estimated) used = record.estimated;
+    const afterCompaction = Boolean(compactedUsage && (!record || record.generation <= compactedUsage.generation || used === null));
+    if (afterCompaction) used = compactedUsage.used;
     const current = record && state && record.generation === state.generation;
-    const snapshotLabel = record
-      ? `${current ? '本次调用' : '上次调用'} · ${estimated ? '后端估算' : '模型统计'}${state?.idle === false ? ' · 运行中' : ''}`
-      : state?.generation ? (instance.lastError ? '读取失败，可随下次调用重试' : '等待本次调用数据') : '尚未开始调用';
+    const snapshotLabel = afterCompaction
+      ? `压缩后预估${state?.idle === false ? ' · 运行中' : ''}`
+      : record
+        ? `${current ? '本次调用' : '上次调用'} · ${estimated ? '后端估算' : '模型统计'}${state?.idle === false ? ' · 运行中' : ''}`
+        : state?.generation ? (instance.lastError ? '读取失败，可随下次调用重试' : '等待本次调用数据') : '尚未开始调用';
     const label = record?.label || model?.label || record?.responseLabel || (String(modelId) === String(selectedModel(instance)) ? instance.selected?.label : null);
-    const compactedSteps = state?.compactedSteps ?? [];
+    const compactedSteps = compactedStepsFor(instance, state);
     const selectedStep = compactedSteps.includes(instance.selectedCompactionStep)
       ? instance.selectedCompactionStep : compactedSteps.at(-1) ?? null;
     const cachedCompaction = selectedStep !== null && state?.id
@@ -2598,7 +2656,7 @@
       entry: cachedCompaction ?? (selectedStep !== null ? {status:'idle', stepIndex:selectedStep, error:null} : null),
     };
     const snapshot = {used, maxContext, modelCapacity:capacity, compactionReference:compaction,
-      outputReserve:output, estimatedTokens:record?.estimated ?? null,
+      outputReserve:output, estimatedTokens:afterCompaction ? compactedUsage.used : record?.estimated ?? null,
       compactionBasisLabel:config?.modelCount === true ? '模型报告用量' : config?.modelCount === false ? '后端估算' : null,
       snapshotLabel, modelLabel:label ?? null,
       selectedLabel:instance.selected?.label ?? null, contextSetting:contextSetting(instance), compact:compactState(instance),
@@ -2664,6 +2722,7 @@
         const records = response?.generatorMetadata ?? [];
         if (!records.length) break;
         for (let i = 0; i < records.length; i++) {
+          recordGeneratorCheckpoint(instance, history, records[i], offset + i);
           const metrics = modelMetrics(records[i]);
           if (metrics && (metrics.parts || history.usageHistory.has(offset + i))) {
             storeUsage(history, offset + i, {...metrics.parts, ttftMs:metrics.ttftMs, streamingMs:metrics.streamingMs});
@@ -2683,6 +2742,7 @@
       if (offset >= wanted.generation) history.completedRequest = wanted.key;
       if (current()) {
         captureUsage(history, history.state);
+        if (history === instance) syncCompactions(instance, instance.state);
         render(instance);
       }
     } catch {
@@ -2705,6 +2765,7 @@
     captureUsage(history, next);
     history.state = next;
     if (inMemory?.metadata?.case === 'chatModel') {
+      recordGeneratorCheckpoint(instance, history, inMemory, next.generation - 1);
       if (history === instance) acceptRecord(instance, inMemory, next.generation, instance.epoch);
       else acceptHistoryRecord(history, inMemory, next.generation);
     }
@@ -2727,7 +2788,7 @@
     const viewId = instance.anchor.closest('[data-cascade-id]')?.getAttribute('data-cascade-id');
     if (viewId && next.id !== viewId) {
       releaseSubagents(instance); instance.config = null; resetCompactions(instance);
-      updateHistory(instance,instance,{id:viewId,trajectoryId:null,generation:0,hasTrajectory:false,compactedSteps:[],inlineCheckpoints:new Map()});
+      updateHistory(instance,instance,{id:viewId,trajectoryId:null,generation:0,hasTrajectory:false,compactedUsage:null,compactedSteps:[],inlineCheckpoints:new Map()});
       render(instance); return;
     }
     if (instance.state?.id && next.id !== instance.state.id) {

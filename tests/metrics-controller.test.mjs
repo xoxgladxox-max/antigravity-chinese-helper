@@ -1104,55 +1104,136 @@ test('quotaValues resolves Orchestrator planner quotas via trigger text and hist
   assert.equal(f.snapshot().weeklyQuota, null);
 });
 
-test('compaction state tracks existing and new checkpoints, caches lazy RPC reads, and surfaces completion receipt', async t => {
+test('compaction state tracks historical and new checkpoints from chatStartMetadata, handles CLEARED steps, and surfaces completion receipt', async t => {
   const stepPayloads = {
-    10: {
+    296: {
+      type:23, status:5,
       metadata:{createdAt:{seconds:1795700000, nanos:0}, modelUsage:usage(120, 45, 800)},
-      step:{case:'checkpoint', value:{
-        checkpointIndex:1, includedStepIndexStart:0, includedStepIndexEnd:9,
-        sessionSummary:'Summary at step 10', userIntent:'Fix bugs', codeChangeSummary:'Edited foo.js'
-      }}
+      step:{case:'dummy', value:{}}
     },
-    24: {
+    637: {
       metadata:{createdAt:{seconds:1795705000, nanos:0}, modelUsage:usage(150, 60, 900)},
       step:{case:'checkpoint', value:{
-        checkpointIndex:2, includedStepIndexStart:10, includedStepIndexEnd:23,
-        sessionSummary:'Auto summary at step 24', usedFallbackSummary:true
+        checkpointIndex:1, includedStepIndexStart:296, includedStepIndexEnd:637,
+        sessionSummary:'Summary at step 637', userIntent:'Keep writing'
+      }}
+    },
+    1080: {
+      metadata:{createdAt:{seconds:1795709000, nanos:0}, modelUsage:usage(180, 70, 950)},
+      step:{case:'checkpoint', value:{
+        checkpointIndex:2, includedStepIndexStart:637, includedStepIndexEnd:1079,
+        sessionSummary:'Auto summary at step 1080', usedFallbackSummary:true
       }}
     }
   };
-  const f = fixture(state('A', 12, {compactedAtStepIndices:[10]}), {
+  const metaA = [
+    record(0, {chatStartMetadata:{startStepIndex:0, checkpointIndex:-1}}),
+    record(1, {chatStartMetadata:{startStepIndex:296, checkpointIndex:0}}),
+    record(2, {chatStartMetadata:{startStepIndex:637, checkpointIndex:1}}),
+  ];
+  const f = fixture({
+    ...state('A', 3),
+    compactedAtStepIndices:[297, 638]
+  }, {
     contextOverridesEnabled:false,
     composer:{footer:{isConvoInputEmpty:true, isRunning:false, isConvoLoading:false, inExistingConversation:true, audioPhase:'idle'}, submit:async () => {}},
-    metadata:() => ({generatorMetadata:[record(0)]}),
+    metadata:request => request.cascadeId === 'A' ? {generatorMetadata:metaA.slice(request.generatorMetadataOffset)} : {generatorMetadata:[]},
     steps:request => ({steps:stepPayloads[request.stepOffset] ? [stepPayloads[request.stepOffset]] : []})
   });
   t.after(() => f.controller.dispose());
   f.mount(); await settle();
   assert.equal(f.calls.steps.length, 0, 'existing checkpoints do not eagerly call getCascadeTrajectorySteps');
-  assert.equal(f.snapshot().compact.justCompacted, false);
-  assert.deepEqual(f.snapshot().compactions.steps, [10]);
-  assert.equal(f.snapshot().compactions.selectedStep, 10);
+  assert.equal(f.snapshot().compact.justCompacted, false, 'hydrating historical checkpoints never flashes completion receipt');
+  assert.deepEqual(f.snapshot().compactions.steps, [296, 637], 'post-compaction response steps from compactedAtStepIndices never pollute checkpoint steps');
+  assert.equal(f.snapshot().compactions.selectedStep, 637);
   assert.equal(f.snapshot().compactions.entry.status, 'idle');
 
-  const first = await f.selectCompaction(10);
-  assert.equal(first.status, 'ready');
-  assert.equal(first.sessionSummary, 'Summary at step 10');
-  assert.equal(first.includedStart, 0);
-  assert.equal(first.includedEnd, 9);
-  assert.deepEqual(structuredClone(first.usage), {input:120, output:45, cache:800});
-  assert.deepEqual(structuredClone(f.calls.steps), [{cascadeId:'A', stepOffset:10, trajectoryVerbosity:3}]);
+  const cleared = await f.selectCompaction(296);
+  assert.equal(cleared.status, 'ready');
+  assert.equal(cleared.cleared, true);
+  assert.equal(cleared.checkpointIndex, 0, 'falls back to 0-based checkpointIndex from chatStartMetadata');
+  assert.deepEqual(structuredClone(cleared.usage), {input:120, output:45, cache:800});
+  assert.deepEqual(structuredClone(f.calls.steps), [{cascadeId:'A', stepOffset:296, trajectoryVerbosity:3}]);
 
-  await f.selectCompaction(10);
-  assert.equal(f.calls.steps.length, 1, 'ready summary is cached per (cascadeId, stepIndex)');
+  const second = await f.selectCompaction(637);
+  assert.equal(second.status, 'ready');
+  assert.equal(second.cleared, false);
+  assert.equal(second.sessionSummary, 'Summary at step 637');
+  assert.equal(second.includedStart, 296);
+  assert.equal(second.includedEnd, 637);
 
-  f.emit({...state('A', 25, {compactedAtStepIndices:[10, 24]}), fullyIdle:true}); await settle();
+  await f.selectCompaction(637);
+  assert.equal(f.calls.steps.length, 2, 'ready summary is cached per (cascadeId, stepIndex)');
+
+  f.emit({
+    ...state('A', 3, {
+      contextWindowUsage:{generatorMetadataIndex:2, lastStepIndex:1080, estimatedTokensUsed:32000, maxContextTokens:512000, estimatedAfterCompaction:true}
+    }),
+    compactedAtStepIndices:[297, 638, 1084],
+    fullyIdle:true
+  }); await settle();
   assert.equal(f.snapshot().compact.justCompacted, true, 'newly added compaction triggers completion receipt');
-  assert.deepEqual(f.snapshot().compactions.steps, [10, 24]);
-  assert.equal(f.snapshot().compactions.selectedStep, 24);
+  assert.deepEqual(f.snapshot().compactions.steps, [296, 637, 1080]);
+  assert.equal(f.snapshot().compactions.selectedStep, 1080);
   assert.equal(f.snapshot().compactions.entry.status, 'idle');
 
   f.emit(state('B', 1)); await settle();
   assert.equal(f.snapshot().compact.justCompacted, false);
   assert.deepEqual(f.snapshot().compactions.steps, []);
+});
+
+test('post-compaction contextWindowUsage updates context usage immediately, on re-entry, and yields to the next turn', async t => {
+  const preCompactionUsage = usage(120000, 3000, 250000);
+  const metaDeferred = deferred();
+  const metaA = [record(0), {...record(1, {usage:preCompactionUsage, chatStartMetadata:{contextWindowMetadata:{maxContextTokens:512000}}})}];
+  const f = fixture({
+    ...state('A', 2, {
+      contextWindowUsage:{generatorMetadataIndex:1, lastStepIndex:10, estimatedTokensUsed:45000, maxContextTokens:512000, estimatedAfterCompaction:true}
+    }),
+    fullyIdle:true
+  }, {
+    contextOverridesEnabled:false,
+    metadata:request => request.cascadeId === 'A' ? {generatorMetadata:metaA.slice(request.generatorMetadataOffset)}
+      : metaDeferred.promise
+  });
+  t.after(() => f.controller.dispose());
+  f.mount(); await settle();
+  assert.equal(f.snapshot().used, 45000, 're-entry into compacted conversation shows post-compaction estimate over stale generator record');
+  assert.equal(f.snapshot().maxContext, 512000);
+  assert.equal(f.snapshot().compactionReference, 512000);
+  assert.equal(f.snapshot().estimatedTokens, 45000);
+  assert.equal(f.snapshot().snapshotLabel, '压缩后预估');
+
+  // Advancing to generation 3 while start snapshot has no usage keeps compactedUsage (zero flicker)
+  const nextStart = state('A', 3, {
+    contextWindowUsage:{generatorMetadataIndex:1, lastStepIndex:10, estimatedTokensUsed:45000, maxContextTokens:512000, estimatedAfterCompaction:true}
+  });
+  f.emit(nextStart); await settle();
+  assert.equal(f.snapshot().used, 45000);
+
+  // Once the new generation reports real tokens and estimatedAfterCompaction clears, live usage takes over
+  metaA.push(record(2, {usage:usage(10000, 500, 38000), chatStartMetadata:{contextWindowMetadata:{maxContextTokens:512000}}}));
+  f.emit({
+    ...state('A', 3, {
+      stepUsage:usage(10000, 500, 38000),
+      contextWindowUsage:{generatorMetadataIndex:2, lastStepIndex:12, estimatedTokensUsed:48500, maxContextTokens:512000, estimatedAfterCompaction:false}
+    }),
+    fullyIdle:true
+  }); await settle();
+  assert.equal(f.snapshot().used, 48500);
+  assert.match(f.snapshot().snapshotLabel, /模型统计/);
+
+  // Zero-token post-compaction estimate is preserved rather than discarded as falsy
+  f.emit({
+    ...state('B', 1, {
+      contextWindowUsage:{generatorMetadataIndex:0, lastStepIndex:1, estimatedTokensUsed:0, maxContextTokens:512000, estimatedAfterCompaction:true}
+    }),
+    fullyIdle:true
+  }); await settle();
+  assert.equal(f.snapshot().used, 0);
+  assert.equal(f.snapshot().maxContext, 512000);
+  assert.equal(f.snapshot().snapshotLabel, '压缩后预估');
+  metaDeferred.resolve({generatorMetadata:[record(0, {usage:usage(50000, 1000, 50000), chatStartMetadata:{contextWindowMetadata:{maxContextTokens:512000}}})]});
+  await settle();
+  assert.equal(f.snapshot().used, 0, 'resolving pre-compaction metadata must not overwrite estimatedAfterCompaction');
 });

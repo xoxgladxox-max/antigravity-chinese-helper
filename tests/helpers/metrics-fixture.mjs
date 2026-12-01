@@ -30,9 +30,9 @@ function record(index, overrides = {}) {
   }}};
 }
 
-function state(id, generation, {stepUsage, costSummary, compactedAtStepIndices, stepsInSlice} = {}) {
+function state(id, generation, {stepUsage, costSummary, contextWindowUsage, stepsInSlice} = {}) {
   return {conversationId:id, fullyIdle:false, costSummary,
-    compactionInfo:compactedAtStepIndices ? {compactedAtStepIndices} : undefined,
+    contextWindowUsage,
     trajectorySlice:{
       totalGeneratorMetadataLength:generation,
       generatorMetadatasInSlice:generation ? [{stepIndices:[generation - 1], plannerConfig:{planModel:model}}] : [],
