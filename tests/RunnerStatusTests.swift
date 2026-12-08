@@ -88,85 +88,62 @@ struct RunnerStatusTests {
             }
         }
 
-        try checkDesktopRecovery(decoder: decoder)
-        try checkLaunchArguments()
-        print("RunnerStatus：\(cases.count) 个汉化状态场景、\(titleModes.count) 个标题模式、\(invalidStatuses.count) 个必填字段及桌面自动恢复检查通过")
+        try checkManualRestartMenu(decoder: decoder)
+        try checkDesktopLifetime()
+        print("RunnerStatus：\(cases.count) 个汉化状态场景、\(titleModes.count) 个标题模式、\(invalidStatuses.count) 个必填字段及桌面手动重启检查通过")
     }
 
-    static func checkDesktopRecovery(decoder: JSONDecoder) throws {
+    static func checkManualRestartMenu(decoder: JSONDecoder) throws {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let start = Date(timeIntervalSince1970: 1_800_000_000)
         func date(_ offset: TimeInterval) -> Date { start.addingTimeInterval(offset) }
-        func status(at offset: TimeInterval, state: String = "waiting-for-app", portFileExists: Bool = false) throws -> RunnerStatus {
+        func status(at offset: TimeInterval, state: String = "waiting-for-app", windows: Int = 0) throws -> RunnerStatus {
             let value: [String: Any] = [
                 "status": state == "connected" ? "running" : "waiting",
                 "state": state,
-                "translatedWindows": state == "connected" ? 1 : 0,
+                "translatedWindows": windows,
                 "discoveredAt": formatter.string(from: date(offset)),
-                "debugPortPresent": portFileExists,
             ]
             return try decoder.decode(RunnerStatus.self, from: JSONSerialization.data(withJSONObject: value))
         }
 
-        var original = AntigravityRun(pid: 10, launchDate: date(0), debugPortRequested: false)
         let waiting = try status(at: 8)
-        guard original.needsAutomaticRestart(status: waiting, now: date(8)),
-              try original.needsAutomaticRestart(status: status(at: 3600, portFileExists: true), now: date(3600)) else {
-            throw Failure(description: "冷启动和稍后才接管的桌面都应自动恢复，残留端口文件不能阻止恢复")
+        guard waiting.canOfferManualRestart(since: start, now: date(9)),
+              !waiting.canOfferManualRestart(since: date(12), now: date(13)),
+              !waiting.canOfferManualRestart(since: start, now: date(20)) else {
+            throw Failure(description: "只有当前 Desktop 的近期探测才应提供重启菜单")
         }
-        guard try !original.needsAutomaticRestart(status: status(at: 8, state: "connected"), now: date(8)),
-              try !original.needsAutomaticRestart(status: status(at: 8, state: "waiting-for-window", portFileExists: true), now: date(8)) else {
-            throw Failure(description: "已经连接或正在等待窗口时应保持当前桌面运行")
-        }
-        for requested: Bool? in [true, nil] {
-            let launched = AntigravityRun(pid: 11, launchDate: date(0), debugPortRequested: requested)
-            guard !launched.needsAutomaticRestart(status: waiting, now: date(8)) else {
-                throw Failure(description: "启动参数已请求端口或暂时读不到启动参数时不能自动退出")
+        for (state, windows) in [("connected", 1), ("waiting-for-window", 0), ("waiting-for-app", 1)] {
+            let value = try status(at: 8, state: state, windows: windows)
+            guard !value.canOfferManualRestart(since: start, now: date(8)) else {
+                throw Failure(description: "已汉化或已连接接口的 Desktop 应继续等待窗口")
             }
-        }
-
-        original.restartFailure = "用户取消退出"
-        let reopened = AntigravityRun(pid: 12, launchDate: date(20), debugPortRequested: false)
-        guard try !original.needsAutomaticRestart(status: status(at: 28), now: date(28)),
-              try reopened.needsAutomaticRestart(status: status(at: 28), now: date(28)) else {
-            throw Failure(description: "取消退出后应停止自动重试，再次打开同版 Desktop 应独立恢复")
-        }
-        guard try !reopened.needsAutomaticRestart(status: status(at: 19), now: date(20)),
-              try !reopened.needsAutomaticRestart(status: status(at: 21), now: date(21)),
-              try !reopened.needsAutomaticRestart(status: status(at: 28), now: date(50)) else {
-            throw Failure(description: "上个进程的探测、启动宽限期内的探测和过期探测均不能触发退出")
         }
     }
 
-    static func checkLaunchArguments() throws {
-        // Keep a local child alive while reading its real macOS argv.
-        for (arguments, expected) in [(["--remote-debugging-port=0"], true), (["--", "--remote-debugging-port=0"], false)] {
-            let child = Process()
-            let input = Pipe()
-            child.executableURL = URL(fileURLWithPath: "/bin/sh")
-            child.arguments = ["-c", "read line", "test-desktop"] + arguments
-            child.standardInput = input
-            let beforeLaunch = Date()
-            try child.run()
-            defer {
-                input.fileHandleForWriting.closeFile()
-                child.waitUntilExit()
-            }
-            let pid = child.processIdentifier
-            guard let launched = AntigravityRun.launchDate(of: pid),
-                  (beforeLaunch...Date()).contains(launched),
-                  !AntigravityRun.hasExited(pid: pid, launchedAt: launched) else {
-                throw Failure(description: "应能读取未经 LaunchServices 启动的进程的启动时间")
-            }
-            guard AntigravityRun.debugPortRequested(by: child.processIdentifier) == expected else {
-                throw Failure(description: "未能按 macOS 进程的实际启动参数识别调试端口：\(arguments)")
-            }
-            input.fileHandleForWriting.write(Data("\n".utf8))
+    static func checkDesktopLifetime() throws {
+        let child = Process()
+        let input = Pipe()
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = ["-c", "read line"]
+        child.standardInput = input
+        let beforeLaunch = Date()
+        try child.run()
+        defer {
+            input.fileHandleForWriting.closeFile()
             child.waitUntilExit()
-            guard AntigravityRun.hasExited(pid: pid, launchedAt: launched) else {
-                throw Failure(description: "旧进程实际退出后应允许重新启动 Desktop")
-            }
+        }
+        let pid = child.processIdentifier
+        guard let launched = AntigravityRun.launchDate(of: pid),
+              (beforeLaunch...Date()).contains(launched),
+              !AntigravityRun.hasExited(pid: pid, launchedAt: launched) else {
+            throw Failure(description: "应能读取未经 LaunchServices 启动的进程的启动时间")
+        }
+        input.fileHandleForWriting.write(Data("\n".utf8))
+        child.waitUntilExit()
+        guard AntigravityRun.hasExited(pid: pid, launchedAt: launched) else {
+            throw Failure(description: "只有原进程退出后才允许手动重新启动 Desktop")
         }
     }
 }

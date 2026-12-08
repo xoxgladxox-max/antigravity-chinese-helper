@@ -30,15 +30,11 @@ struct RunnerStatus: Decodable {
         return formatter
     }()
 
-    var isWaitingForApp: Bool {
-        status == "waiting" && state == "waiting-for-app"
-    }
-
-    func discoveryDate(since launchDate: Date, now: Date) -> Date? {
-        guard let discoveredAt,
-              let date = Self.discoveryDateFormatter.date(from: discoveredAt),
-              date >= launchDate, (0...10).contains(now.timeIntervalSince(date)) else { return nil }
-        return date
+    func canOfferManualRestart(since launchDate: Date?, now: Date) -> Bool {
+        guard status == "waiting", state == "waiting-for-app", translatedWindows == 0 else { return false }
+        guard let discoveredAt else { return true } // Older runners only reported the waiting state.
+        guard let launchDate, let date = Self.discoveryDateFormatter.date(from: discoveredAt) else { return false }
+        return date >= launchDate && (0...10).contains(now.timeIntervalSince(date))
     }
 
     var menuTitle: String {
@@ -61,14 +57,7 @@ struct RunnerStatus: Decodable {
 struct AntigravityRun {
     let pid: pid_t
     let launchDate: Date
-    let debugPortRequested: Bool?
     var restartFailure: String?
-
-    func needsAutomaticRestart(status: RunnerStatus, now: Date) -> Bool {
-        guard restartFailure == nil, debugPortRequested == false, status.isWaitingForApp,
-              let discovery = status.discoveryDate(since: launchDate, now: now) else { return false }
-        return discovery.timeIntervalSince(launchDate) >= 5
-    }
 
     // LaunchServices can omit launchDate for Desktop processes started from an executable.
     static func launchDate(of pid: pid_t) -> Date? {
@@ -81,26 +70,5 @@ struct AntigravityRun {
     static func hasExited(pid: pid_t, launchedAt: Date?) -> Bool {
         if let launchedAt, let current = launchDate(of: pid) { return current != launchedAt }
         return kill(pid, 0) == -1 && errno == ESRCH
-    }
-
-    // Read argv for this Desktop process. A leftover port file can belong to a previous run.
-    static func debugPortRequested(by pid: pid_t) -> Bool? {
-        var mib: [CInt] = [CTL_KERN, KERN_PROCARGS2, pid]
-        var size = 0
-        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<CInt>.size else { return nil }
-        var bytes = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0, size > MemoryLayout<CInt>.size else { return nil }
-        let argc = bytes.withUnsafeBytes { $0.loadUnaligned(as: CInt.self) }
-        // The kernel prefixes argv with the executable path and NUL padding.
-        guard argc > 0, let pathEnd = bytes[MemoryLayout<CInt>.size..<size].firstIndex(of: 0),
-              var start = bytes[pathEnd..<size].firstIndex(where: { $0 != 0 }) else { return nil }
-        for _ in 0..<argc {
-            guard let end = bytes[start..<size].firstIndex(of: 0) else { return nil }
-            let argument = String(decoding: bytes[start..<end], as: UTF8.self)
-            if argument == "--" { break }
-            if argument == "--remote-debugging-port" || argument.hasPrefix("--remote-debugging-port=") { return true }
-            start = end + 1
-        }
-        return false
     }
 }

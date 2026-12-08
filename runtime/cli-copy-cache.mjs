@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -41,6 +41,17 @@ async function activeCopy(folder, version) {
 
 function launchInfo({receipt, binaryPath}) {
   return {binaryPath, version:receipt.version, layout:receipt.layout, localization:receipt.localization};
+}
+
+async function writeReceipt(directory, receipt) {
+  const temporary = await mkdtemp(join(directory, '.receipt-'));
+  const pending = join(temporary, 'copy.json');
+  try {
+    await writeFile(pending, `${JSON.stringify(receipt, null, 2)}\n`, {mode:0o600});
+    await rename(pending, join(directory, 'copy.json'));
+  } finally {
+    await rm(temporary, {recursive:true, force:true});
+  }
 }
 
 async function previousCopy(root, sourcePath, inputs, requireScreen) {
@@ -107,7 +118,13 @@ async function prepare({officialCliPath, stateDir, inputs, build, allowFallback,
   await mkdir(folder, {recursive:true, mode:0o700});
   const cached = await activeCopy(folder, version);
   if (cached && same(cached.receipt.source, source) && same(cached.receipt.inputs, inputs) &&
-      (!allowFallback || cached.receipt.automatic) && (!verifyCandidate || cached.receipt.screenVerified)) return launchInfo(cached);
+      (!verifyCandidate || cached.receipt.screenVerified)) {
+    // A default launch makes this exact copy eligible for fallback if the official CLI moves.
+    if (allowFallback && !cached.receipt.automatic) {
+      await writeReceipt(dirname(cached.binaryPath), {...cached.receipt, automatic:true});
+    }
+    return launchInfo(cached);
+  }
 
   const directory = await mkdtemp(join(folder, '.copy-')), destinationPath = join(directory, 'agy');
   let committed = false;
@@ -124,7 +141,7 @@ async function prepare({officialCliPath, stateDir, inputs, build, allowFallback,
     }
     await assertSource();
     const receipt = {version, source, inputs, automatic:allowFallback, screenVerified:Boolean(verifyCandidate), artifact:await identity(destinationPath), builtAt:Date.now(), layout, localization};
-    await writeFile(join(directory, 'copy.json'), `${JSON.stringify(receipt, null, 2)}\n`, {mode:0o600});
+    await writeReceipt(directory, receipt);
     await publish(folder, directory);
     committed = true;
     await updatePublicPaths(folder, directory);

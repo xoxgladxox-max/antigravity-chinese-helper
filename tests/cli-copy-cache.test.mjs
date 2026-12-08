@@ -39,9 +39,11 @@ test('rebuilds legacy and overwritten same-version copies; only verified copies 
   assert.equal(intact.binaryPath, first.binaryPath);
   await executable(first.binaryPath + '.replacement', script('1.0.0', 'official'));
   await rename(first.binaryPath + '.replacement', first.binaryPath);
-  const repaired = await prepareCachedCliCopy(options);
+  const repaired = await prepareCachedCliCopy({...options, allowFallback:false});
   assert.notEqual(first.binaryPath, repaired.binaryPath);
   assert.match(await readFile(join(folder, 'agy'), 'utf8'), /中文/);
+  const adopted = await prepareCachedCliCopy({...options, build:() => assert.fail('pinned copy rebuilt for default launch')});
+  assert.equal(adopted.binaryPath, repaired.binaryPath);
   await executable(options.officialCliPath, script('1.1.0', 'official'));
   const incompatible = new Error('layout changed');
   const failure = {...options, build:() => { throw incompatible; }, isIncompatible:error => error === incompatible};

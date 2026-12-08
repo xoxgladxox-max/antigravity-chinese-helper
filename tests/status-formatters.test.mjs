@@ -166,6 +166,165 @@ function nativeFixture(options = {}) {
   return f;
 }
 
+test('step plan and update summaries localize native counts and leave plan titles verbatim', () => {
+  const f = nativeFixture({translate: text => text === 'Worked for 6 mins' ? '耗时 6分钟' : null});
+  f.evaluate(`
+    var Pill = () => null, Ring = () => null, ScreenReaderText = () => null, Collapse = () => null;
+    var chip = ({counts, expanded, onToggle}) => A.createElement(Pill,{
+      'data-testid':"step-plan-chip",'aria-expanded':expanded,onClick:onToggle,
+      'aria-label':counts+'. '+(expanded?'Hide':'Show')+' plan'
+    },A.createElement(Ring),A.createElement('span',null,
+      counts ?? '0/7 steps'));
+    const planItem = ({title,status}) => A.createElement('li',{
+      'data-testid':"step-plan-item", "data-status":status
+    },A.createElement('svg'),A.createElement('span',{title},title),A.createElement(ScreenReaderText,null,'Done'));
+    var plan = ({title}) => A.createElement('div',{'data-testid':"step-plan"},
+      A.createElement('ol',{'aria-label':'Plan, 1 of 7 steps done'},
+        A.createElement(planItem,{title,status:'done'})));
+    var updates = ({headerText:text}) => A.createElement(Collapse,{
+      dataTestId:"progress-updates-collapsible",'aria-label':text,
+      trigger:A.createElement('span',null,text)
+    });
+    function elapsed(ms) {
+      let s = Math.floor(ms/1000);
+      const h = Math.floor(s/3600), m = Math.floor(s%3600/60);
+      s%=60;
+      return h ? \`\${h}h \${m}m \${s}s\` : m ? \`\${m}m \${s}s\` : \`\${s}s\`;
+    }
+  `);
+  f.install();
+  const onToggle = () => {};
+  const chip = f.window.chip({counts:'1/7 steps · 2 failed · 1 skipped',expanded:false,onToggle});
+  const counts = '已完成 1/7 步 · 2 步失败 · 已跳过 1 步';
+  assert.equal(chip.props.children[1].props.children,counts);
+  assert.equal(chip.props['aria-label'],counts+'。显示计划');
+  assert.equal(chip.props.onClick,onToggle);
+  assert.equal(f.window.chip({counts:'7 skipped',expanded:true}).props['aria-label'],'已跳过 7 步。收起计划');
+  assert.equal(f.window.chip({counts:'0/7 steps'}).props.children[1].props.children,'已完成 0/7 步');
+
+  const list = f.window.plan({title:'Done'}).props.children;
+  const item = list.props.children.type(list.props.children.props);
+  assert.equal(list.props['aria-label'],'计划，已完成 1/7 步');
+  assert.equal(item.props.children[1].props.children,'Done');
+  assert.equal(item.props.children[2].props.children,'完成');
+
+  const updates = f.window.updates({headerText:'Worked for 6 mins · 2 updates'});
+  assert.equal(updates.props.trigger.props.children,'耗时 6分钟 · 2 条更新');
+  assert.equal(updates.props['aria-label'],updates.props.trigger.props.children);
+  assert.equal(f.window.updates({headerText:'1 update'}).props.trigger.props.children,'1 条更新');
+  assert.equal(f.window.elapsed(72000),'1 分钟 12 秒');
+  assert.equal(f.window.elapsed(73000),'1 分钟 13 秒');
+});
+
+test('conversation pagination translates its portal and announcements while preserving callbacks and spoken replies', () => {
+  const copy = {
+    'No messages in last 40 steps — load older':'最近 40 步没有消息，点击加载更早的消息',
+    'No messages in last 40 steps · Load more':'最近 40 步没有消息 · 加载更多',
+    'No messages in last 40 steps, load older':'最近 40 步没有消息，可加载更早的消息',
+    'No visible messages in last 40 steps. Activate Load older messages to continue.':'最近 40 步没有可显示的消息。',
+    'Loaded older messages':'已加载更早的消息',
+    'Still thinking, 15 seconds':'仍在思考，已用时 15 秒',
+    'Done.':'已完成。',
+    'Working':'等待中',
+    'Waiting for your approval':'等待你批准'
+  };
+  const f = nativeFixture({translate: text => copy[text] ?? null});
+  f.evaluate(`
+    var overlay = {};
+    var Dom = {createPortal(children,containerInfo,key) {
+      return {$$typeof:Symbol.for('react.portal'),children,containerInfo,key};
+    }};
+    var spoken = [], announce = text => spoken.push(text);
+    var pager = ({hasOlderMessages:has,onClick,sparseNoticeSteps:n}) => {
+      const label = has ? 'No messages in last '+n+' steps' : "Load older messages";
+      return A.createElement(A.Fragment,null,
+        A.createElement('button',{onClick,'aria-label':label+', load older, showing 8 of 60'},
+          null,label+' — load older'),
+        Dom.createPortal(A.createElement('div',{'data-testid':"load-more-status-pill"},
+          A.createElement('button',{onClick},A.createElement('span',null,label+' · Load more'))),overlay,'pager'));
+    };
+    var pagination = ({count,source,onClick}) => {
+      announce(source);
+      announce("Loaded older messages");
+      announce(\`No visible messages in last \${count} steps. Activate Load older messages to continue.\`);
+      return A.createElement(pager,{hasOlderMessages:true,sparseNoticeSteps:count,onClick});
+    };
+    var thinking = (seconds,source) => {
+      const settings = {shouldAnnounce:true};
+      settings.shouldAnnounce && announce(source);
+      announce(\`Still thinking, \${seconds} seconds\`);
+      announce("Done.");
+    };
+    const ephemeral = ({group,waiting,label}) => A.createElement('div',{'data-testid':"ephemeral-tool-status"},
+      label || (waiting ? "Waiting for your approval" : group.focus||"Working"));
+    var groupView = props => A.createElement(ephemeral,props);
+  `);
+  f.install();
+  const onClick = () => {};
+  const result = f.window.pagination({count:40,source:'Loaded older messages',onClick});
+  const [button,portal] = result.type(result.props).props.children;
+  assert.equal(button.props.children[1],copy['No messages in last 40 steps — load older']);
+  assert.equal(button.props['aria-label'],copy['No messages in last 40 steps, load older']+'，已显示 8/60');
+  assert.equal(button.props.onClick,onClick);
+  assert.equal(portal.containerInfo,f.window.overlay);
+  assert.equal(portal.children.props.children.props.children.props.children,copy['No messages in last 40 steps · Load more']);
+  f.window.thinking(15,'Done.');
+  assert.deepEqual(Array.from(f.window.spoken),[
+    'Loaded older messages','已加载更早的消息','最近 40 步没有可显示的消息。',
+    'Done.','仍在思考，已用时 15 秒','已完成。'
+  ]);
+  const renderStatus = props => {
+    const child = f.window.groupView(props);
+    return child.type(child.props).props.children;
+  };
+  assert.equal(renderStatus({group:{}}),'等待中');
+  assert.equal(renderStatus({waiting:true}),'等待你批准');
+  assert.equal(renderStatus({group:{focus:'Working'}}),'Working');
+});
+
+test('inbox triage localizes its own receipts and undo announcement', () => {
+  const f = nativeFixture({strings:{
+    'inbox-triage:Resolved "{title}"':'已将“{title}”标为已处理',
+    'inbox-triage:Conversation resolved':'对话已标为已处理',
+    'inbox-triage:Moved to Resolved.':'已移至「已处理」。',
+    'inbox-triage:Returned conversation to Inbox':'已将对话移回收件箱'
+  }});
+  f.evaluate(`
+    var state = new Map(), notifications = [], spoken = [];
+    var present = notification => notifications.push(notification);
+    var announce = (text,options) => spoken.push({text,options});
+    function inboxActions() {
+      const resolve = (id,title) => {
+        state.set("sidebar_inbox_resolved_state",id);
+        title=title?.trim()?\`Resolved "\${title.trim()}"\`:"Conversation resolved";
+        present({title,message:"Moved to Resolved.",tag:\`resolve-conversation-\${id}\`,
+          primaryAction:{label:"Undo"},actionCallback:()=>unresolve(id),autoDismissMs:5000});
+      };
+      const unresolve = id => {
+        state.delete("sidebar_inbox_resolved_state");
+        announce("Returned conversation to Inbox",{politeness:"polite",clearQueue:true});
+      };
+      return {resolve,unresolve};
+    }
+  `);
+  f.install();
+  const {resolve} = f.window.inboxActions();
+  resolve('chat-17',' A  "$&"\nB ');
+  const [first] = f.window.notifications;
+  assert.equal(first.title,'已将“A  "$&"\nB”标为已处理');
+  assert.equal(first.message,'已移至「已处理」。');
+  assert.equal(first.tag,'resolve-conversation-chat-17');
+  assert.equal(first.primaryAction.label,'Undo');
+  assert.equal(first.autoDismissMs,5000);
+  assert.equal(f.window.state.get('sidebar_inbox_resolved_state'),'chat-17');
+  first.actionCallback();
+  assert.equal(f.window.state.has('sidebar_inbox_resolved_state'),false);
+  assert.equal(f.window.spoken[0].text,'已将对话移回收件箱');
+  assert.equal(f.window.spoken[0].options.clearQueue,true);
+  resolve('chat-18','   ');
+  assert.equal(f.window.notifications[1].title,'对话已标为已处理');
+});
+
 test('native UI adapts fixed hosts while preserving Hooks, closures and dynamic children', () => {
   const f = nativeFixture();
   const native = f.evaluate(`(() => {
@@ -235,6 +394,33 @@ test('native sequences preserve dynamic nodes and follow dictionary refresh and 
   assert.equal(f.window.project, later);
   assert.equal(f.window.heading, native.heading);
   assert.equal(f.window.heading().props.children[0].props.children[1], 'Show JavaScript Result');
+});
+
+test('macOS permission instructions preserve the app name and controls in the guided and manual flows', () => {
+  const f = nativeFixture();
+  f.evaluate(`function permissionCard({app,plus,minus,guided,summary}) {
+    const retry = A.createElement(A.Fragment,null,' ','Already on? Select ',app,', click ',minus,', then',' ',
+      guided ? 'drag it back in from the small window.' : A.createElement(A.Fragment,null,'click ',plus,' and add it again.'));
+    const instructions = guided
+      ? A.createElement(A.Fragment,null,'In System Settings, turn on ',app,". If it isn't in the list, drag it in from the small window next to System Settings.")
+      : A.createElement(A.Fragment,null,'In System Settings, click ',plus,', choose',' ',app,', then turn it on.');
+    return A.createElement('div',{'data-testid':'computer-permissions-card'},
+      A.createElement('span',{role:'status'},summary ?? A.createElement(A.Fragment,null,instructions,retry)));
+  }`);
+  const app = f.window.A.createElement('strong',null,'My  App');
+  const plus = f.window.A.createElement('strong',null,'+'), minus = f.window.A.createElement('strong',null,'–');
+  f.install();
+  const status = (guided,summary) => f.window.permissionCard({app,plus,minus,guided,summary}).props.children.props.children;
+  const [guided,retry] = status(true).props.children;
+  assert.equal(guided.props.children[1],app);
+  assert.match(guided.props.children[0],/系统设置/);
+  assert.equal(retry.props.children[3],minus);
+  assert.match(retry.props.children.at(-1),/重新拖入/);
+  const [manual,again] = status(false).props.children;
+  assert.equal(manual.props.children[1],plus);
+  assert.equal(manual.props.children[3],app);
+  assert.deepEqual(Array.from(again.props.children.at(-1).props.children),['点击 ',plus,' 重新添加。']);
+  assert.equal(status(false,'My  App needs both to use your computer.'),'My  App 需要辅助功能和屏幕录制权限才能操作你的电脑。');
 });
 
 test('blocked media translates only its fixed labels and preserves alt and URL bytes', () => {
@@ -598,6 +784,9 @@ test('timer titles translate while the native agent-message formatter retains ro
   assert.equal(message.props.children[1], agent);
   assert.equal(message.props.progressMessage, 'Message from A');
   assert.equal(f.window.summary({prefix:'Messaging'}).props.children[0].props.text, '正在发消息给');
+  const interrupted = f.window.summary({prefix:'Interrupted',content:'Interrupted'}).props.children;
+  assert.equal(interrupted[0].props.text, '已中断');
+  assert.equal(interrupted[1], 'Interrupted');
   const filePart = Object.freeze({part:Object.freeze({case:'file',value:'Message from A'})});
   assert.equal(f.window.formatTitle({titleParts:[filePart]}).props.children[0].props.part, filePart);
 });
@@ -666,6 +855,7 @@ test('native conversation log labels localize while real names, paths and caller
     var fileKind = function fileKind(uri,root) {
       const system=".system_generated",tasks="tasks";
       if(typeof uri!=='string'||!uri.startsWith(root))return {kind:0};
+      if(uri.endsWith('/'+system))return {kind:5,displayName:''};
       if(uri.includes('/'+system+'/'+tasks+'/'))return {kind:8};
       const resource=uri.split('/'+system+'/')[1];
       if(resource===undefined||resource.startsWith('steps/'))return {kind:0};
@@ -728,7 +918,7 @@ test('native conversation log labels localize while real names, paths and caller
     assert.equal(chip.props.onClick,native.open);
   }
   assert.equal(f.window.chip({...props,fileUri:'/artifacts/convo/.system_generated/logs/custom_report.md'}).props.children.props.children.props.children[1].props.children[1].props.children,'Custom Report');
-  assert.equal(f.window.chip({...props,fileUri:'/artifacts/convo/.system_generated/steps/1/output.txt'}).props.children.props.children,'output.txt');
+  assert.equal(f.window.chip({...props,fileUri:'/artifacts/convo/.system_generated/steps/1/output.txt'}).props.children.props.children,'步骤输出');
 
 });
 
@@ -851,7 +1041,10 @@ test('native export filters and Drive notification labels preserve file paramete
 });
 
 test('artifact fallback literals and review failure labels stay distinct from supplied errors and comment text', () => {
-  const f = nativeFixture({strings:{'Export Artifact':'导出交付物'}});
+  const f = nativeFixture({strings:{
+    'Export Artifact':'导出交付物',
+    'Error: Artifacts from cloud conversations are not available here.':'错误：此处无法查看云端对话的交付物。'
+  }});
   let hooks = 0;
   f.window.A.useMemo = fn => { hooks++;return fn(); };
   f.evaluate(`
@@ -864,6 +1057,9 @@ test('artifact fallback literals and review failure labels stay distinct from su
         F?.type!=="deleted"||G||(error="Artifact not found");return {error};},[F,G]);
       return A.createElement(ArtifactViewer,{fileStateProvider:state,uri:a.artifact.sourceUri,actions:artifactActions()});
     };
+    var artifactRoute=({uri,surface})=>!uri
+      ? A.createElement('div',null,'Error: No artifact URI provided in URL parameters.')
+      : A.createElement('div',null,'Error: Artifacts from ',surface,' conversations are not available here.');
     var review=function review() {
       const labels={"Submit comment":true,"Review ":true};
       return A.createElement('div',null,
@@ -883,6 +1079,8 @@ test('artifact fallback literals and review failure labels stay distinct from su
   f.window.hasRecord=true;
   assert.equal(f.window.artifactOwner(props).props.fileStateProvider.error, undefined);
   assert.equal(hooks, 3, 'a native owner executes once for each render');
+  assert.equal(f.window.artifactRoute({uri:props.auxArtifactViewState.artifact.sourceUri,surface:'cloud'}).props.children,
+    '错误：此处无法查看云端对话的交付物。');
   const review=f.window.review().props.children;
   assert.equal(review[0].props.children, '评论提交失败，请重试。');
   assert.equal(review[1].props.children, 'Failed to submit comment. Please try again.');
@@ -1584,6 +1782,55 @@ test('native OS notification services translate owned fields once and preserve n
   assert.equal(f.window.dAc.prototype.sendNotification,nativeWeb);
 });
 
+test('2.38 request notices localize when a subagent notification opens the parent conversation', () => {
+  const f=nativeFixture();
+  f.evaluate('var ag=value=>value;'+"function nF(a){return a?.resource?.action===\"custom\"&&!!a.resource.target?.startsWith(\"computer_confirm:\")}function oF(a){return a?.resource?.action===\"custom\"&&!!a.resource.target?.startsWith(\"computer.control_app:\")}\nfunction heb(a){a=a.summary.waitingSteps[0]?.step;if(!a)return{label:\"Input required\",detail:\"Waiting for your input\",canInlineApprove:!1};switch(a.requestedInteraction?.interaction?.case){case \"permission\":a=a.requestedInteraction?.interaction?.value;if(nF(a))return{label:\"Sensitive action confirmation\",detail:\"Open to review and confirm\",canInlineApprove:!1};if(oF(a))return{label:\"Computer app access\",detail:\"Open to review and confirm\",canInlineApprove:!1};let b=a?.resource,c=b?.action??\"\";return c===\n\"escalate_admin\"?{label:\"Administrator access (UAC)\",detail:a?.reason||\"Grant one-time administrator access\",canInlineApprove:!0}:{label:`Permission: ${c}`,detail:(b?.target??\"\")||\"Grant permission\",canInlineApprove:!0};default:return{label:\"Input required\",detail:a.metadata?.toolCall?.name??\"Waiting for your input\",canInlineApprove:!1}}}\nconst keb=new Map([[\"execute_url\",\"Requesting your permission to open site:\"],[\"download_url\",\"Requesting your permission to download from:\"]]);\nfunction leb(a,b,c,d){var f=a.step;if(f){var g=ag(f).step;if(g.case){var h=(m,n)=>({id:`${a.stepIndex}${c??\"\"}`,title:m,body:n,payload:{cascadeId:d??c,workspaceUri:b,type:\"request_action\"}});f=f.requestedInteraction?.interaction;var k=f?.case===\"permission\"?f.value.resource:void 0,l=keb.get(k?.action??\"\");if(l&&k?.target)return h(l,k.target);switch(g.case){case \"runCommand\":f=g.value;g=\"Requesting your permission in Terminal:\";f=`Command: ${f.commandLine}`;break;case \"openBrowserUrl\":f=g.value;g=\n\"Requesting your permission to open URL:\";f=`URL: ${f.url}`;break;case \"askQuestion\":f=g.value;k=f.questions?.length??0;g=k>1?\"The agent has questions for you:\":\"The agent has a question for you:\";f=f.questions?.[0]?.question||(k>1?\"Click to respond to the questions.\":\"Click to respond to the question.\");break;default:k=k?.target,f?.case===\"permission\"&&nF(f.value)?(g=\"Confirm sensitive action\",f=\"Open to review and confirm before the agent continues.\"):f?.case===\"permission\"&&oF(f.value)?(g=\"Computer app access\",\nf=\"Open to review and confirm before the agent continues.\"):k?(g=\"Requesting your permission:\",f=k):(g=\"Action requires your attention\",f=\"The agent is waiting for your input.\")}return h(g,f)}}}");
+  const originalNotice=f.window.leb,originalInbox=f.window.heb;
+  const {hooks}=f.install();
+  assert.ok(hooks.some(({kind})=>kind==='native-os-request-notice'));
+  assert.ok(hooks.some(({kind})=>kind==='native-inbox-approval-notice'));
+  const target='https://example.com/a%20b?q=$&';
+  const command='  printf "Command: "';
+  const suppliedQuestion='Click to respond to the question.';
+  const supplied='Open to review and confirm';
+  const cases=[
+    {step:{case:'runCommand',value:{commandLine:command}},title:'终端操作需要你的许可：',body:'命令：'+command},
+    {resource:{action:'execute_url',target},title:'访问网站需要你的许可：',body:target},
+    {resource:{action:'download_url',target},title:'从以下地址下载需要你的许可：',body:target},
+    {resource:{action:'custom',target:'computer_confirm:fixture'},title:'确认敏感操作',body:'请打开会话查看并确认，智能体才能继续。',inbox:'待确认敏感操作'},
+    {resource:{action:'custom',target:'computer.control_app:fixture'},title:'应用访问权限',body:'请打开会话查看并确认，智能体才能继续。',inbox:'应用访问权限'},
+    {step:{case:'askQuestion',value:{questions:[]}},title:'智能体有一个问题需要你回答：',body:'点击回答这个问题。'},
+    {step:{case:'askQuestion',value:{questions:[{question:suppliedQuestion}]}},title:'智能体有一个问题需要你回答：',body:suppliedQuestion},
+    {resource:{action:'custom',target:supplied},title:'需要你的许可：',body:supplied},
+  ];
+  for(const [index,sample] of cases.entries()) {
+    const frame={step:sample.step ?? {case:'generic'},requestedInteraction:{interaction:{
+      case:'permission',value:{resource:sample.resource}
+    }}};
+    const record={step:frame,stepIndex:index};
+    const notice=f.window.leb(record,'file:///raw  workspace','child','parent');
+    assert.equal(notice.title,sample.title);
+    assert.equal(notice.body,sample.body);
+    assert.equal(notice.id,index+'child');
+    assert.equal(notice.payload.cascadeId,'parent');
+    assert.equal(notice.payload.workspaceUri,'file:///raw  workspace');
+    if(sample.inbox) {
+      const card=f.window.heb({summary:{waitingSteps:[record]}});
+      assert.equal(card.label,sample.inbox);
+      assert.equal(card.detail,'打开会话查看并确认');
+      assert.equal(card.canInlineApprove,false);
+    }
+  }
+  const opaqueCard=f.window.heb({summary:{waitingSteps:[{step:{requestedInteraction:{interaction:{
+    case:'permission',value:{resource:{action:'custom',target:supplied}}
+  }}}}]}});
+  assert.equal(opaqueCard.detail,supplied);
+  assert.equal(opaqueCard.canInlineApprove,true);
+  f.uninstall()();
+  assert.equal(f.window.leb,originalNotice);
+  assert.equal(f.window.heb,originalInbox);
+});
+
 test('conversation notification factories keep supplied identical body and action text while localizing native defaults', () => {
   const f = nativeFixture();
   const sources = {"P2b": "()=>{var a=M2b(),b=N2b(),c=O2b();return a||b||c}", "M2b": "()=>{var a=\nwz(),b=Mc().core.authService,{openUrlInSystemBrowser:c}=WC(),e=a.sendMessage,f=xz(),g=Az(),h=F2b(),k=h?.errorDetails;h=h?.stepIndex;var l=a.customLinks?.troubleshooting,m=Li().get(\"disableTOSInboxCard\")||!1,n=a.userStatus,{modelLabel:q,modelName:r}=E2b(n?.cascadeModelConfigData?.clientModelConfigs),t=n?.userTier?.upgradeSubscriptionUri??a.customLinks?.pricing,u=k?H2b({errorDetails:k,userStatus:n,upgradeSubscriptionUri:t,modelName:r,modelLabel:q,useAICredits:a?.stepHandler?.useAICredits,onUpgradeClick:()=>\n{a?.stepHandler?.logEvent(\"upgrade_subscription_clicked\",{extra:{upgrade_subscription_uri:t}})}}):void 0;A.useEffect(()=>{u?.kind===\"tosViolation\"&&b?.checkCurrentAuthStatus?.()},[u?.kind,b]);if(k&&h!==void 0&&u&&(u.kind!==\"tosViolation\"||!m))return L2b(u,{notificationId:`cortex_error-${g}-${h}`,notificationIcon:\"chat_error\",trajectoryId:g,errorDetails:k,troubleshootingLink:l,isGoogleInternal:a.chatParams.isGoogleInternal,upgradeSubscriptionUri:t,userStatus:n,stepHandler:a.stepHandler,selectedModel:a.cascadeContext.state.selectedModel,\nopenUrlInSystemBrowser:c,sendMessage:e,cascadeId:f,onReauthenticate:b?()=>{(async()=>{var v=d,w=d;try{w(await v(b.logout())),w(await v(b.showLoginFlow()))}finally{v()}})()}:void 0})}", "N2b": "()=>{var {cascadeContext:{state:{selectedModel:a},\nlayout:{setIsModelSelectorOpen:b}},stepHandler:c,userStatus:e,customLinks:f}=wz(),g=c?.useAICredits??!1,h=c?.availableCredits,{openUrlInSystemBrowser:k}=WC(),l=e?.userTier?.upgradeSubscriptionUri??f?.pricing;if(a){var m=OM(a,g,h,c?.minimumCreditAmountForUsage??50);if(m&&m.code&&m.message)return I2b({notificationId:J2b(a.label,(a.quotaInfo?.resetTime&&ce(a.quotaInfo.resetTime))?.toUTCString()),icon:\"chat_error\",message:m.message,useAICredits:g,availableCredits:h,minimumCreditAmountForUsage:c?.minimumCreditAmountForUsage??\n50,purchaseCreditsUrl:\"https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web\",utmCampaign:\"argon_insufficient_credits_add_credits\",upgradeSubscriptionUri:l,upgradeButtonText:e?.userTier?.upgradeButtonText,email:e?.email,openUrlInSystemBrowser:k,logEvent:(n,q)=>c?.logEvent(n,q),openSetting:n=>c?.openSetting(n)??Promise.resolve(),selectAnotherModel:()=>{b(!0)}})}}", "O2b": "()=>{var {cascadeContext:{state:{selectedModel:a},layout:{setIsModelSelectorOpen:b}},authState:c,userStatus:e}=\nwz(),f=c?.state,g=(0,A.useContext)(rz),h=Li().get(\"instantPromptInput\")?!e?.cascadeModelConfigData:!1,k=e?.cascadeModelConfigData,l=k?.clientModelConfigs||[],m=!!k,[n,q]=A.useState(!1);A.useEffect(()=>{if(l.length>0||!m)q(!1);else{var r=setTimeout(()=>{q(!0)},1E3);return()=>clearTimeout(r)}},[l.length,m]);if(!(h||a||f!==\"signedIn\"&&g!==\"Cider\"))return(f=k?.errorMessage)?{id:\"model-config-error\",icon:\"chat_error\",title:\"Error Loading Models\",message:f}:l.length===0?n?{id:\"no-models-available-error\",\nicon:\"chat_error\",title:\"No Models Available\",message:\"No models are available for your current project or account. Please check your project settings and IAM permissions.\"}:void 0:{id:\"no-model-error\",icon:\"chat_error\",title:\"Select Model to Send Message\",message:\"Select a model using the model selector in the input box\",primaryAction:{label:\"Select Model\",onClick:()=>{b(!0)}}}}", "L2b": "(a,b)=>{var c=b.notificationId,e=b.notificationIcon,f=b.trajectoryId,g=b.errorDetails,h=b.troubleshootingLink,k=b.isGoogleInternal,l=b.upgradeSubscriptionUri,m=b.userStatus,n=b.stepHandler,q=b.selectedModel,\nr=b.openUrlInSystemBrowser,t=b.sendMessage,u=b.cascadeId;b=b.onReauthenticate;var v=()=>({label:\"Copy debug info\",onClick:()=>{UD(`Trajectory ID: ${f}\\nError: ${g.fullError||g.shortError}`)},shouldShowCopiedFeedback:!0}),w=x=>({label:x,onClick:()=>{t({type:7,cascadeId:u})}});switch(a.kind){case \"longTermQuotaExceeded\":return c=a.quotaLimitMessage,I2b({notificationId:J2b(c.modelName||\"model\",c.resetTimestamp),icon:e,message:c.message,useAICredits:n?.useAICredits??!1,availableCredits:n?.availableCredits,\nminimumCreditAmountForUsage:n?.minimumCreditAmountForUsage??50,purchaseCreditsUrl:\"https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web\",upgradeSubscriptionUri:l,upgradeButtonText:m?.userTier?.upgradeButtonText,utmCampaign:\"ARGON_LIMIT_REACHED_BANNER\",email:m?.email,openUrlInSystemBrowser:r,logEvent:(B,C)=>n?.logEvent(B,C),openSetting:B=>n?.openSetting(B)??Promise.resolve()});case \"insufficientCredits\":return a=NM(q,n?.useAICredits,n?.availableCredits,n?.minimumCreditAmountForUsage),\nK2b({notificationId:`${c}-insufficient-credits`,icon:e,message:a??\"Your AI credits balance is too low to continue.\",purchaseUrl:\"https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web\",upgradeUri:l,openUrlInSystemBrowser:r,logEvent:(B,C)=>n?.logEvent(B,C),email:m?.email});case \"verificationRequired\":let x=a.validationUrl;return{id:c,icon:e,title:\"Verification required\",message:A.createElement(\"span\",null,\"Please verify your account to continue using\",\" \",k?\"Jetski\":\"Antigravity\",\n\".\",h&&A.createElement(A.Fragment,null,\" \",A.createElement(\"a\",{href:h,target:\"_blank\",rel:\"noopener noreferrer\",className:\"underline opacity-70 transition-opacity hover:opacity-100 cursor-pointer underline-offset-2\"},\"Learn more\"))),primaryAction:{label:\"Complete verification\",onClick:()=>{r(x)}}};case \"tosViolation\":let y=a.tosErrorInfo;return{id:c,icon:e,title:\"Action required\",message:A.createElement(\"span\",null,y.message),primaryAction:{label:y.appealLinkText,onClick:()=>{r(y.appealUrl)}}};case \"unauthenticated\":return{id:c,\nicon:e,title:\"Authentication expired\",message:\"Your session has expired. Please log back in to continue.\",primaryAction:b?{label:\"Log back in\",onClick:b}:w(\"Retry\"),secondaryAction:v()};case \"retryable\":return{id:c,icon:e,title:\"Agent terminated due to error\",message:a.customMessage??\"This error is likely temporary. You can prompt the model to try again after some time.\",primaryAction:w(\"Try again\"),secondaryAction:v()};case \"generic\":return{id:c,icon:e,title:\"Agent terminated due to error\",message:a.customMessage?\nA.createElement(\"span\",null,a.customMessage):A.createElement(A.Fragment,null,\"You can prompt the model to try again or start a new conversation if the error persists.\",h&&A.createElement(\"span\",null,\" \",\"See our\",\" \",A.createElement(\"a\",{href:h,target:\"_blank\",rel:\"noopener noreferrer\",className:\"underline opacity-70 transition-opacity hover:opacity-100 cursor-pointer underline-offset-2\"},\"troubleshooting guide\"),\" \",\"for more help.\")),primaryAction:w(\"Retry\"),secondaryAction:v()}}}", "I2b": "a=>{var b=a.notificationId,c=a.icon,e=a.message,f=a.useAICredits,g=a.availableCredits,h=a.minimumCreditAmountForUsage,k=a.purchaseCreditsUrl,\nl=a.upgradeSubscriptionUri,m=a.upgradeButtonText,n=a.utmCampaign,q=a.email,r=a.openUrlInSystemBrowser,t=a.logEvent,u=a.openSetting;a=a.selectAnotherModel;if(g===void 0){let v=n?aD(l,\"utm_campaign\",n):l;return{id:b,icon:c,title:\"Model quota reached\",message:e,secondaryAction:a?{label:\"Select another model\",onClick:a}:void 0,primaryAction:v?{label:m||\"Upgrade\",onClick:()=>{r(v);t(\"upgrade_subscription_clicked\",{extra:{upgrade_subscription_uri:v}})}}:void 0}}m=n?aD(l,\"utm_campaign\",n):l;k=q?aD(k,\"email\",\nq):k;return f?g>=h?void 0:K2b({notificationId:b,icon:c,message:e,purchaseUrl:k,upgradeUri:m,openUrlInSystemBrowser:r,logEvent:t}):{id:b,icon:c,title:\"Baseline model quota reached\",message:e,primaryAction:{label:\"Enable Overages\",onClick:()=>{u({settingId:\"useAICredits\"});t(\"enable_overages_clicked\")}},secondaryAction:{label:\"See Plans\",onClick:()=>{r(l);t(\"upgrade_subscription_clicked\",{extra:{upgrade_subscription_uri:l}})},shouldShowCopiedFeedback:!1}}}", "D4": "({className:a})=>{var b=P2b(),{hasDismissed:c,dismiss:e}=Q2b(b?.id),[f,g]=(0,A.useState)(!1);(0,A.useEffect)(()=>{if(b?.autoDismissMs&&!c){var k=setTimeout(()=>{e()},b.autoDismissMs);return()=>clearTimeout(k)}},[b?.id,b?.autoDismissMs,c,e]);var h=(0,A.useCallback)(k=>{k.stopPropagation();b?.secondaryAction?.onClick();b?.secondaryAction?.shouldShowCopiedFeedback&&(g(!0),setTimeout(()=>g(!1),2E3))},[b?.secondaryAction]);return c||!b?null:A.createElement(z4,{className:a,title:A.createElement(R2b,\n{Icon:b.icon,title:b.title}),headerActions:A.createElement(AA,{variant:\"ghost\",size:\"icon-sm\",onClick:k=>{k.stopPropagation();e()},\"aria-label\":\"Dismiss\"},A.createElement(X,{name:\"close\",size:16})),footerActions:A.createElement(A.Fragment,null,b.secondaryAction&&A.createElement(AA,{variant:\"secondary\",onClick:h},f?\"Copied!\":b.secondaryAction.label),b.primaryAction&&A.createElement(AA,{variant:\"primary\",onClick:k=>{k.stopPropagation();e();b.primaryAction?.onClick()}},b.primaryAction.label))},A.createElement(\"div\",\n{className:\"flex flex-col gap-2 pt-1.5 pb-0.5\"},b?.message))}", "K2b": "a=>{var b=a.notificationId,c=a.icon,e=a.message,f=a.purchaseUrl,g=a.upgradeUri,h=a.openUrlInSystemBrowser,k=a.logEvent;a=a.email;var l=aD(\"https://antigravity.google/g1-credits?utm_source=antigravity&utm_medium=web\",\"utm_campaign\",\"argon_insufficient_credits_add_credits\");a&&(l=aD(f,\"email\",a));return{id:b,icon:c,\ntitle:\"Insufficient AI Credits\",message:e,primaryAction:{label:\"Purchase Credits\",onClick:()=>{h(l);k(\"purchase_credits_clicked\",{extra:{purchase_credits_url:l}})}},secondaryAction:{label:\"See Plans\",onClick:()=>{h(g);k(\"upgrade_subscription_clicked\",{extra:{upgrade_subscription_uri:g}})},shouldShowCopiedFeedback:!1}}}"};
@@ -2046,6 +2293,67 @@ function builtinAgentOwnerFixture(strings) {
   f.evaluate("var TZb=({workspaceUris:a,onOpenFile:b,onOpenAgentConfig:c,onToggleAgent:e,onDeleteAgent:f,plugins:g,onRefreshPlugins:h,onOpenPluginConfig:k,onTogglePlugin:l,onDeletePlugin:m,scrollable:n=!0,showGlobalOnly:p=!1})=>{var {data:r,isLoading:t,error:u,refresh:v}=LZb(a),w=gj().get(\"copyFilePath\"),x=(0,A.useCallback)(K=>{w?.copy?.(void 0,K)},[w]),y=p?r.skills.filter(K=>K.isGlobal):r.skills,B=p?r.rules.filter(K=>K.isGlobal):r.rules,D=p?r.agents.filter(K=>K.isGlobal):r.agents,C=p?(g??[]).filter(K=>K.isGlobal):\ng??[];g=y.length+B.length+D.length+C.length;var E=a.length>1,G=(0,A.useCallback)(async(K,L)=>{var M=d,O=d;try{O(await M(e?.(K,L))),v()}finally{M()}},[e,v]),F=(0,A.useCallback)(async K=>{var L=d,M=d;try{M(await L(f?.(K))),v()}finally{L()}},[f,v]),H=(0,A.useCallback)(async(K,L)=>{var M=d,O=d;try{let N=O(await M(l?.(K,L)));O(await M(h?.()));return N??null}finally{M()}},[l,h]),J=(0,A.useCallback)(async K=>{var L=d,M=d;try{let O=M(await L(m?.(K)));M(await L(h?.()));return O??null}finally{L()}},[m,h]);\nreturn t?A.createElement(\"div\",{className:\"flex items-center gap-2 py-4 text-sm opacity-60\"},A.createElement(NB,{className:\"w-4 h-4\"}),\"Loading workspace customizations...\"):u?A.createElement(\"div\",{className:\"flex items-center gap-2 text-sm text-red-400 py-2\"},A.createElement(Z,{name:\"error\",className:\"w-4 h-4 shrink-0\"}),u):g===0?null:A.createElement(\"div\",{\"data-testid\":\"workspace-customizations-view\",className:`flex flex-col gap-6 ${n?\"overflow-y-auto max-h-[400px]\":\"\"}`},y.length>0&&A.createElement(I2,\n{title:\"Skills\",count:y.length,collapsible:!0},A.createElement(SZb,{items:y,renderItem:(K,L)=>A.createElement(PZb,{key:K.path,item:K,onOpenFile:b,onCopyPath:x,isLast:L,showBadge:E})})),B.length>0&&A.createElement(I2,{title:\"Rules\",count:B.length,collapsible:!0},A.createElement(SZb,{items:B,renderItem:(K,L)=>A.createElement(PZb,{key:K.path,item:K,onOpenFile:b,onCopyPath:x,isLast:L,showBadge:E})})),C.length>0&&A.createElement(I2,{title:\"Plugins\",count:C.length,collapsible:!0},A.createElement(\"div\",\n{className:\"border border-border rounded-xl overflow-hidden\"},C.map((K,L)=>A.createElement(RZb,{key:K.name,plugin:K,onOpenPluginConfig:k,onTogglePlugin:H,onDeletePlugin:J,onCopyPath:x,isLast:L===C.length-1})))),D.length>0&&A.createElement(I2,{title:\"Custom Agents\",count:D.length,collapsible:!0},A.createElement(SZb,{items:D,renderItem:(K,L)=>A.createElement(QZb,{key:K.path,item:K,onOpenAgentConfig:c,onToggleAgent:G,onDeleteAgent:F,onCopyPath:x,isLast:L,showBadge:E})})))};");
   return f;
 }
+
+test('project header translates the offline status without changing a matching device name', () => {
+  const f = nativeFixture();
+  f.evaluate(`
+    function projectHeader({item:a,machine:b,offline:c,onClick:d}){
+      return A.createElement('div',{'data-testid':'project-header-container'},
+        A.createElement('button',{'data-testid':'project-header',onClick:d,
+          'aria-label':[a.label,b?.label,c&&'Offline'].filter(Boolean).join(', ')},
+          A.createElement('span',{className:'truncate'},a.label,
+            b&&A.createElement('span',{className:'text-muted-foreground'},' · '+b.label),
+            c&&A.createElement('span',{className:'text-muted-foreground'},' · Offline')),
+          A.createElement('span',{className:'truncate'},a.label,b&&' · '+b.label,c&&' · Offline')));
+    }
+  `);
+  f.install();
+  const onClick = () => {};
+  const {props} = f.window.projectHeader({item:{label:'Project, Offline'},machine:{label:'Offline'},offline:true,onClick}).props.children;
+  const [visible,measure] = props.children;
+  assert.equal(props['aria-label'],'Project, Offline, Offline, 离线');
+  assert.equal(props.onClick,onClick);
+  assert.equal(visible.props.children[0],'Project, Offline');
+  assert.equal(visible.props.children[1].props.children,' · Offline');
+  assert.equal(visible.props.children[2].props.children,' · 离线');
+  assert.equal(measure.props.children[2],' · 离线');
+});
+
+test('grouped subagent headings localize before the shared trigger measures them', () => {
+  const translations = {
+    'Starting 2 subagents':'正在启动 2 个子智能体',
+    'Started 3 subagents':'已启动 3 个子智能体',
+  };
+  const f = nativeFixture({translate:text => translations[text]});
+  f.evaluate(`
+    var Expandable=()=>null, AnimatedLabel=()=>null, AgentLink=()=>null;
+    function group({steps}) {
+      const agents=steps.flatMap(step=>step.subagents), pending=steps.some(step=>step.running);
+      const title=\`\${pending?"Starting":"Started"} \${agents.length} subagents\`;
+      return A.createElement('div',null,A.createElement(Expandable,{
+        trigger:expanded=>A.createElement(AnimatedLabel,{active:pending&&!expanded,title},title),
+        "aria-label":title,dataTestId:"subagent-group-collapsible",defaultExpanded:false,
+      },agents.map(agent=>A.createElement(AgentLink,{name:agent.name}))));
+    }
+  `);
+  const original = f.window.group;
+  f.install();
+  for (const [running, count, expected] of [
+    [true, 2, '正在启动 2 个子智能体'],
+    [false, 3, '已启动 3 个子智能体'],
+  ]) {
+    const subagents = Array.from({length:count}, () => ({name:'Started 3 subagents'}));
+    const {props} = f.window.group({steps:[{subagents,running}]}).props.children;
+    assert.equal(props['aria-label'],expected);
+    assert.equal(props.trigger(false).props.children,expected);
+    assert.equal(props.trigger(true).props.title,expected);
+    assert.equal(props.trigger(false).props.active,running);
+    assert.equal(props.trigger(true).props.active,false);
+    assert.equal(props.children[0].props.name,'Started 3 subagents');
+  }
+  f.uninstall()();
+  assert.equal(f.window.group,original);
+});
 
 test('current composer agent badges translate built-in names and keep custom names in the label and tooltip',()=>{
   const {strings,rows}=builtinAgentTestCatalog(),f=builtinAgentOwnerFixture(strings);
@@ -3337,7 +3645,8 @@ test('current native status popup reuses the fixed background-command title with
 
 
 test('current IconPill forwardRef translates owned resources and preserves lexical bindings, refs, and identity', () => {
-  const f = nativeFixture();
+  const strings = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json',import.meta.url),'utf8')).strings;
+  const f = nativeFixture({strings});
   f.window.URL = URL;
   f.window.eval = code => f.evaluate(code);
   // Native IconPill render snapshot, reached through the public forwarding owner.
@@ -3406,6 +3715,34 @@ test('current IconPill forwardRef translates owned resources and preserves lexic
   const click = Object.freeze({fixtureEvent:true});
   transcript.chip.props.onClick(click);
   assert.deepEqual(opened,[[transcriptUri,click]],'the native click keeps the URI fragment and caller callback');
+  f.evaluate("fixtureSummaryState.summaries.conversation={summary:'Plan'}");
+  const systemPath = 'file:///fixture/brain/conversation/.system_generated/';
+  for (const [resource,expected] of [
+    ['swarm','协作群'],['swarm/swarm.json','协作群'],['swarm/plan.json','协作计划'],
+    ['swarm/board.jsonl','留言板'],['swarm/members.json','成员'],['logs/chunks','日志分片'],
+    ['logs/chunks/transcript','对话记录'],['logs/chunks/transcript_full','完整对话记录'],
+    ['messages/read.json','已读消息'],['messages/undelivered','未送达消息'],
+    ['logs/media/step_1_media_0.pdf','步骤 1 · PDF 附件 0']
+  ]) {
+    const fileUri = systemPath+resource;
+    const reference = renderChip(props(fileUri));
+    assert.equal(reference.text,'Plan: '+expected);
+    assert.equal(reference.chip.props['data-uri'],fileUri);
+  }
+  assert.equal(renderChip(props(systemPath+'other/plan.json')).text,'Plan: Plan');
+  assert.equal(renderChip(props(systemPath+'steps')).text,'步骤');
+  assert.equal(renderChip(props('file:///workspace/steps')).text,'steps');
+  assert.equal(renderChip(props('file:///workspace/step_1_media_0.pdf')).text,'step_1_media_0.pdf');
+  const outputUri = systemPath+'steps/23/output.txt#L0-799';
+  const stepOutput = renderChip({...props(outputUri),openUri:openTranscript});
+  assert.equal(stepOutput.text,'步骤输出#L1-800');
+  assert.equal(stepOutput.chip.props['data-uri'],outputUri);
+  stepOutput.chip.props.onClick(click);
+  assert.deepEqual(opened.at(-1),[outputUri,click]);
+  assert.equal(renderChip(props('file:///workspace/output.txt#L0-799')).text,'output.txt#L1-800');
+  assert.equal(renderChip(props('file:///fixture/brain-backup/.system_generated/steps/23/output.txt')).text,'output.txt');
+  assert.equal(renderChip({...props(outputUri),contentOverride:'output.txt'}).text,'output.txt');
+  assert.equal(renderChip(props('file:///workspace/Plan')).text,'Plan');
   assert.equal(renderChip(props('file:///workspace/Transcript%20Full')).text,'Transcript Full');
   assert.equal(renderChip(props('https://fixture.invalid/page')).text,'Task Log','the URL cache remains a page lexical const and its real page title stays verbatim');
   assert.equal(f.window.fixtureActions.length,0);
@@ -3448,6 +3785,29 @@ test('native quota periods and remaining values translate without changing bucke
   assert.equal(f.window.zl,originals.period);assert.equal(f.window.vjc,originals.row);
 });
 
+
+test('native quota labels from the shared period parser preserve provider names and native amounts', () => {
+  const f=nativeFixture({translate:text => text === 'Resets in 2h 55m' ? '2小时 55分钟后恢复' : null});
+  f.evaluate('function Ewa(a){var b=a.trim().toLowerCase();if(b==="daily"||b==="weekly")return{kind:b};a=b.slice(0,-1);b=b.slice(-1);if(/^\\d+$/.test(a)&&(b==="s"||b==="m"||b==="h"||b==="d"))return{kind:"timed",amount:Number(a),unit:b}}\n'+
+    'function Fwa(a){var b=Ewa(a.window);return b?b.kind==="timed"?`${b.amount}${b.unit} limit`:b.kind==="daily"?"Daily limit":"Weekly limit":a.displayName}');
+  f.evaluate(`
+    function row({bucket,detail,nested:indent=false}) {
+      const summary=bucket.remainingFraction;
+      return A.createElement('div',null,
+        A.createElement('span',null,summary,'% left'),
+        A.createElement('span',{className:'col-span-2 truncate text-muted-foreground'},
+          detail+', '+bucket.subtext[0].toLowerCase()+bucket.subtext.slice(1)));
+    }
+  `);
+  f.install();
+  assert.equal(f.window.Fwa({window:' 05H '}),'5 小时额度');
+  assert.equal(f.window.Fwa({window:'30m'}),'30 分钟额度');
+  assert.equal(f.window.Fwa({window:'weekly'}),'每周额度');
+  assert.equal(f.window.Fwa({window:'daily'}),'每日额度');
+  assert.equal(f.window.Fwa({window:'custom',displayName:'5h limit'}),'5h limit');
+  const row=f.window.row({bucket:{remainingFraction:55,subtext:'Resets in 2h 55m'},detail:'Provider  label'});
+  assert.equal(row.props.children[1].props.children,'Provider  label，2小时 55分钟后恢复');
+});
 
 test('native model display translates effort suffixes and preserves model identity and custom names', () => {
   const f=nativeFixture();
@@ -4009,6 +4369,73 @@ test('completed questionnaire answers translate generated copy while preserving 
 });
 
 
+test('both artifact card layouts translate Proceed and retain the shortcut and action', () => {
+  const f=nativeFixture();
+  f.evaluate(`
+    var VI=()=>null, GL=()=>null;
+    function Ogd({title, shortcut, proceed}) {
+      return A.createElement("div",{className:"artifact-card"},
+        A.createElement(GL,null,title),
+        A.createElement(VI,{className:"proceed-button",onClick:proceed},"Proceed",
+          shortcut && A.createElement("span",null,shortcut)));
+    }
+    function Qgd({title, proceed}) {
+      return A.createElement("div",{"data-testid":"bubble-artifact-card"},
+        A.createElement(GL,null,title),
+        A.createElement(VI,{className:"proceed-button",onClick:proceed},"Proceed"));
+    }
+  `);
+  f.install();
+  const props={title:'Proceed',shortcut:'⌘↵',proceed:()=>{}};
+  const [link,button]=f.window.Ogd(props).props.children;
+  assert.equal(link.props.children,'Proceed');
+  assert.equal(button.props.children[0],'继续');
+  assert.equal(button.props.children[1].props.children,props.shortcut);
+  assert.equal(button.props.onClick,props.proceed);
+  const bubble=f.window.Qgd(props).props.children[1];
+  assert.equal(bubble.props.children,'继续');
+  assert.equal(bubble.props.onClick,props.proceed);
+});
+
+test('artifact and revert actions localize native labels and preserve names and callbacks', () => {
+  const f=nativeFixture();
+  f.evaluate(`
+    var VI=()=>null, HKc=()=>null;
+    function Igd({artifactTitle,onOpen,onOpenExternally,openInPreviewLabel="Open in Side Panel"}) {
+      return A.createElement(HKc,{"data-testid":"artifact-card-url-split-button",
+        mainContent:openInPreviewLabel,mainAriaLabel:openInPreviewLabel+" "+artifactTitle,
+        onMainClick:onOpen,actions:[{key:"external",label:"Open in External Browser",onSelect:onOpenExternally}]});
+    }
+    function Qgd({name,onOpen}) {
+      return A.createElement("div",{"data-testid":"bubble-artifact-card"},
+        A.createElement(VI,{className:"proceed-button"},"Proceed"),
+        A.createElement(VI,{variant:"secondary",size:"sm","aria-label":"Open "+name,onClick:onOpen},"Open"));
+    }
+    const xhd=({preview,openReadonlyDiff:onOpenDiff})=>A.createElement("div",{className:"group/file-summary"},
+      A.createElement(VI,{variant:"ghost",size:"xs","aria-label":"View Diff for "+preview.name,onClick:()=>onOpenDiff(preview)},"View Diff"));
+    var zhd=props=>A.createElement(xhd,{...props});
+  `);
+  f.install();
+  const title='Open  $& {file}';
+  const onOpen=()=>{}, onOpenExternally=()=>{};
+  const link=f.window.Igd({artifactTitle:title,onOpen,onOpenExternally}).props;
+  assert.equal(link.mainContent,'在侧边栏中打开');
+  assert.equal(link.mainAriaLabel,'在侧边栏中打开 '+title);
+  assert.equal(link.actions[0].label,'在外部浏览器中打开');
+  assert.equal(link.onMainClick,onOpen);
+  assert.equal(link.actions[0].onSelect,onOpenExternally);
+  assert.equal(f.window.Igd({artifactTitle:title,onOpen,onOpenExternally,openInPreviewLabel:'Custom label'}).props.mainAriaLabel,'Custom label '+title);
+  const ordinary=f.window.Qgd({name:title,onOpen}).props.children[1].props;
+  assert.equal(ordinary['aria-label'],'打开 '+title);
+  assert.equal(ordinary.children,'打开');
+  assert.equal(ordinary.onClick,onOpen);
+  const preview={name:'View Diff for  $& {file}.md'};
+  const wrap=f.window.zhd({preview,openReadonlyDiff:value=>assert.equal(value,preview)});
+  const diff=wrap.type(wrap.props).props.children.props;
+  assert.equal(diff['aria-label'],`查看 ${preview.name} 的差异`);
+  diff.onClick();
+});
+
 test('artifact review status translates only the native fixed labels and retains file chips and Hook calls', () => {
   const f=nativeFixture();
   f.evaluate(`var hookCalls=0;A.useMemo=callback=>{hookCalls++;return callback()};
@@ -4018,6 +4445,7 @@ test('artifact review status translates only the native fixed labels and retains
     var Hi=(...values)=>values.filter(Boolean).join(' ');`);
   // Current qLb/QLb native review owners, including their unchanged file loop.
   f.evaluate("var qLb=({artifactComments:a=[],fileComments:b=[],fileDiffComments:c=[],autoProceedUris:d=[],onCommentClick:f,isTurboReviewMode:g})=>{var {cascadeContext:h,artifactsDir:k,stepHandler:l}=bC(),m=h?.events?.getArtifactMetadata,n=(0,A.useMemo)(()=>{var r=new Map;for(var t of d){var u=`${t}|autoProceed`;r.has(u)||r.set(u,{uri:t,nonLgtmComments:[],isDiff:!1})}for(var v of a)u=v.artifactUri,t=`${u}|artifact`,r.has(t)||r.set(t,{uri:u,nonLgtmComments:[],isDiff:!1}),v.approvalStatus!==B.ArtifactApprovalStatus.APPROVED&&\n(u=v.scope.case===\"selections\"?v.scope.value.selections[0]:void 0,u=u?.selection.case===\"textSelection\"?u.selection.value:void 0,r.get(t).nonLgtmComments.push({text:v.comment,...PY(u)}));for(var w of b)if(v=w.fileUri,t=`${v}|file`,r.has(t)||r.set(t,{uri:v,nonLgtmComments:[],isDiff:!1}),w.fileCommentInfos[0]?.selection?.startLine!==0||w.fileCommentInfos[0]?.selection?.endLine!==0||w.fileCommentInfos[0]?.selection?.content!==\"LGTM\")for(var x of w.fileCommentInfos)r.get(t).nonLgtmComments.push({text:x.comment,\n...PY(x.selection)});for(let y of c){x=y.fileUri;w=`${x}|fileDiff`;r.has(w)||r.set(w,{uri:x,nonLgtmComments:[],isDiff:!0});for(let z of y.diffCommentInfos)x=z.modifiedSelection??z.originalSelection,r.get(w).nonLgtmComments.push({text:z.comment,...PY(x)})}return r},[a,b,c,d]),q=(0,A.useMemo)(()=>Array.from(n.entries()).sort(([,r],[,t])=>{var u=m?.(r.uri),v=m?.(t.uri);u=u?.requestFeedback===!0;v=v?.requestFeedback===!0;return u&&!v?-1:!u&&v?1:r.uri.localeCompare(t.uri)}),[n,m]);g=g?\"Auto-proceeded with\":\n\"Proceeded with\";return A.createElement(\"div\",{className:\"relative p-px rounded-xl bg-card-border\"},A.createElement(\"div\",{className:\"relative flex flex-col gap-0 p-2 rounded-[calc(theme(borderRadius.xl)-1px)] bg-card\"},A.createElement(\"div\",{className:\"flex items-center gap-1.5 flex-wrap\"},A.createElement(Z,{name:\"check_circle\",className:\"size-4 text-secondary-foreground\"}),A.createElement(\"span\",{className:\"text-sm\"},g),q.map(([r,t])=>t.nonLgtmComments.length>0?A.createElement(vE,{key:r,groups:[{uri:t.uri,\ncomments:t.nonLgtmComments,kind:t.isDiff?\"file-diff\":\"file\"}],getFileIcon:l?.getFileIcon,onCommentClick:()=>f?.(t.uri),artifactsDir:k}):A.createElement(uE,{key:r,fileUri:t.uri})))))};var QLb=({approvalStatus:a})=>{if(a===B.ArtifactApprovalStatus.UNSPECIFIED)return null;var b=a===B.ArtifactApprovalStatus.APPROVED?\"Approved\":\"Requested changes\";return A.createElement(\"span\",{className:Hi(\"inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium\",a===B.ArtifactApprovalStatus.APPROVED?\"bg-green-500/20 border-green-500/50\":\"bg-red-500/20 border-red-500/50\")},b)};");
+  f.evaluate('var currentReview='+f.window.qLb.toString().replace('"span",{className:"text-sm"},g','"span",null,g'));
   const originals={proceeded:f.window.qLb,status:f.window.QLb},adapters=f.install();
   const collect=(value,out=[])=>{if(typeof value==='string')out.push(value);else if(Array.isArray(value))value.forEach(child=>collect(child,out));else if(value?.props)collect(value.props.children,out);return out};
   const findChips=(value,out=[])=>{if(Array.isArray(value))value.forEach(child=>findChips(child,out));else if(value?.props){if(value.type===f.window.uE)out.push(value);findChips(value.props.children,out)}return out};
@@ -4028,6 +4456,9 @@ test('artifact review status translates only the native fixed labels and retains
   assert.equal(collect(automatic).join(''),'已自动按以下内容继续');
   assert.equal(findChips(automatic)[0].props.fileUri,files[0]);
   assert.equal(collect(f.window.qLb({...props,isTurboReviewMode:false})).join(''),'已按以下内容继续');
+  const reviewed=f.window.currentReview({...props,isTurboReviewMode:false});
+  assert.equal(collect(reviewed).join(''),'已按以下内容继续');
+  assert.equal(findChips(reviewed)[0].props.fileUri,files[0]);
   assert.equal(f.window.QLb({approvalStatus:0}),null);
   assert.equal(f.window.QLb({approvalStatus:1}).props.children,'已批准');
   assert.equal(f.window.QLb({approvalStatus:2}).props.children,'已要求修改');
@@ -4213,6 +4644,49 @@ test('local and cloud connection states translate native fallbacks while same-na
   assert.equal(f.window.N5b({...cloudInput,account:''}).props.subtitle,'Signed in');
 });
 
+
+test('dynamic OAuth cards translate complete prompts while preserving connection data and actions', () => {
+  const f = nativeFixture({strings:{
+    'Enter your server URL to connect an account.':'请输入服务器 URL 以连接账号。',
+    'Your connection expired. Enter your server hostname to reconnect.':'连接已过期。请输入服务器主机名以重新连接。',
+    'Enter your server hostname to continue to OAuth sign-in.':'请输入服务器主机名以继续 OAuth 登录。',
+  }});
+  f.evaluate(`
+    var banner=()=>{}, modal=()=>{};
+    function connection({name,field,expired,onStart}) {
+      return A.createElement(banner,{tone:'warning',message:expired?
+        'Your connection expired. Enter your '+field+' to reconnect.':
+        'Enter your '+field+' to connect an account.',
+        action:{label:expired?'Reconnect':'Connect',ariaLabel:(expired?'Reconnect ':'Connect ')+name,onClick:onStart}});
+    }
+    function configuration({pluginName,ready,onClose,onSave,initialValues}) {
+      return ready ? A.createElement(modal,{title:'Sign in to '+pluginName,onClose},
+        A.createElement('div',{'data-testid':'dynamic-oauth-ready-modal'},A.createElement('a',{href:ready}))) :
+        A.createElement(modal,{title:'Connect '+pluginName,description:'Enter your server hostname to continue to OAuth sign-in.',
+          confirmLabel:'Continue to Sign In',pendingLabel:'Connecting...',errorPrefix:'Failed to start sign-in',
+          onClose,onSave,initialValues});
+    }
+  `);
+  f.install();
+  const name='Example $& {name}', onStart=()=>{}, onClose=()=>{}, onSave=()=>{};
+  const fresh=f.window.connection({name,field:'server URL',onStart}).props;
+  assert.equal(fresh.message,'请输入服务器 URL 以连接账号。');
+  assert.equal(fresh.action.ariaLabel,'连接 '+name);
+  const expired=f.window.connection({name,field:'server hostname',expired:true,onStart}).props;
+  assert.equal(expired.message,'连接已过期。请输入服务器主机名以重新连接。');
+  assert.equal(expired.action.ariaLabel,'重新连接 '+name);
+  assert.equal(expired.action.onClick,onStart);
+  const initialValues={host:'https://example.invalid'};
+  const configuration=f.window.configuration({pluginName:name,onClose,onSave,initialValues}).props;
+  assert.equal(configuration.title,'连接 '+name);
+  assert.equal(configuration.description,'请输入服务器主机名以继续 OAuth 登录。');
+  assert.equal(configuration.onClose,onClose);
+  assert.equal(configuration.onSave,onSave);
+  assert.equal(configuration.initialValues,initialValues);
+  const ready=f.window.configuration({pluginName:name,ready:initialValues.host,onClose}).props;
+  assert.equal(ready.title,'登录到 '+name);
+  assert.equal(ready.children.props.children.props.href,initialValues.host);
+});
 
 test('native MCP defaults, provider prompts, canvas labels and missing entities preserve names and operation values', () => {
   const f=nativeFixture();
@@ -4979,6 +5453,21 @@ test('Git push ToastItem projection covers the lexical memo without changing nat
   assert.deepEqual(markdowns(component.type(props(other))),[other.title,other.message]);
   const userFallback=Object.freeze({...raw,plainTextFallback:'A supplied text'});
   assert.deepEqual(markdowns(component.type(props(userFallback))),[userFallback.title,userFallback.message]);
+  const cloneError=Object.freeze({tag:'clone-cloud-project-error',title:'Failed to clone project locally',
+    message:`Error: ${url} (2 folders were cloned before the failure)`});
+  const link=f.window.A.createElement('a',{href:url},url);
+  f.window.gVb=text=>text===cloneError.message ? ['Error: ',link,' (2 folders were cloned before the failure)'] : text;
+  const message=value=>{
+    if (Array.isArray(value)) return value.map(message).find(Boolean);
+    if (value?.props?.className==='whitespace-pre-line') return value;
+    return value?.props && message(value.props.children);
+  };
+  const cloneCopy=message(component.type(props(cloneError)));
+  assert.equal(cloneCopy.props.children[0],'Error: ');
+  assert.equal(cloneCopy.props.children[1],link);
+  assert.equal(cloneCopy.props.children[2],'（失败前已克隆 2 个文件夹）');
+  assert.equal(cloneCopy.props['data-ch-keep'],true);
+  assert.equal(message(component.type(props({...cloneError,tag:'other'}))).props.children[2],' (2 folders were cloned before the failure)');
   adapters.setStrings({'Open a pull request':'发起 PR'});
   assert.equal(markdowns(component.type(supplied))[1],`已在 GitHub 创建新分支。 [发起 PR](${url})`);
   f.uninstall()();assert.equal(f.evaluate('jVb'),component);assert.equal(component.type,original);
@@ -5122,6 +5611,32 @@ test('native dynamic display slots preserve supplied names, actions, and placeho
 });
 
 
+test('native Feed localizes counts and completion text while preserving workspace names and undo', () => {
+  const f=nativeFixture();
+  f.window.eval=source=>f.evaluate(source);
+  f.evaluate(`
+    function feedCard({workspaceLabel,subagents,tasks,files,pendingExit,onUndo}) {
+      const counts=[workspaceLabel,\`\${subagents} subagent\${subagents===1?"":"s"}\`,\`\${tasks} task\${tasks===1?"":
+        "s"}\`,\`\${files} file\${files===1?"":"s"}\`].filter(Boolean);
+      return A.createElement("article",{"data-testid":"feed-card"},
+        A.createElement("span",null,counts.join(" · ")),
+        A.createElement("div",{"data-testid":"feed-card-step-progress","aria-label":"1 of 2 steps done"}),
+        A.createElement("div",{className:"truncate text-sm text-muted-foreground"},"Artifact"," · +2 more"),
+        A.createElement("div",{"data-testid":"feed-card-completing-bar"},
+          A.createElement("i"),A.createElement("span",null,pendingExit.label),A.createElement("button",{onClick:onUndo},"Undo")));
+    }
+  `);
+  f.install();
+  const pendingExit=Object.freeze({label:'Answered: “$& {answer}”'});
+  const onUndo=()=>{};
+  const [summary,progress,artifacts,completion]=f.window.feedCard({workspaceLabel:'1 subagent',subagents:1,tasks:3,files:4,pendingExit,onUndo}).props.children;
+  assert.equal(summary.props.children,'1 subagent · 1 个子智能体 · 3 个任务 · 4 个文件');
+  assert.equal(progress.props['aria-label'],'已完成 1 步，共 2 步');
+  assert.deepEqual(Array.from(artifacts.props.children),['Artifact',' · 另有 2 项']);
+  assert.equal(completion.props.children[1].props.children,'已回答：“$& {answer}”');
+  assert.equal(completion.props.children[2].props.onClick,onUndo);
+});
+
 test('native navigator labels keep user messages and generated chapter titles verbatim', () => {
   const f=nativeFixture();
   f.window.eval=source=>f.evaluate(source);
@@ -5132,10 +5647,30 @@ test('native navigator labels keep user messages and generated chapter titles ve
     var Em=value=>value,kl=()=>()=>{},OH=value=>({current:value}),Hi=(...values)=>values.filter(Boolean).join(' ');
     var EF=()=>()=>{},cBa=resource=>resource.forkable,dBa=resource=>resource.local,ws=resource=>resource.label;
     var x6=()=>null,Z=()=>null,wg={WORKTREE_SELECTOR_TOGGLE:'toggle'};`);
+  f.evaluate(`A.memo=type=>({type,$$typeof:Symbol.for('react.memo')});
+    var zPd=A.memo(function({chapter,label,onSelect}) {
+      return A.createElement('li',null,A.createElement('button',{'data-testid':"conversation-navigator-group","data-group-key":chapter.key,
+        "aria-label":label,onClick:event=>onSelect(chapter.startIndex,event.detail===0)}));
+    });
+    var APd=({direction:a,onScroll:b})=>A.createElement("button",{
+      "aria-label":a==="up"?"Scroll turns up":"Scroll turns down",onClick:()=>b(a)
+    });`);
   // Current navigator formatters and row/card snapshots.
   f.evaluate("var ejc=({availableResources:a=[],rawResources:b=[],onSelectNewCopy:c,setIsOpen:d,disabledSubtitle:f,className:g})=>{var h=EF(),k=a.filter(cBa);if(!(k.length>0))return A.createElement(x6,{title:\"New Worktree\",icon:A.createElement(Z,{name:\"call_split\",size:14,className:\"mt-0.5\"}),subtitle:f,disabled:!0,className:g,onClick:()=>{}});f=a.some(r=>r.type===2);var l=a.filter(r=>dBa(r)&&!cBa(r));a=f||a.length>=2;var m=k.filter(r=>r.type===2),n=k.filter(r=>r.type===1);b=b.find(r=>r.type.case===\"google3\");\nvar q=b?.type.case===\"google3\"?b.type.value.forkType:void 0;b=\"Fig\";q===1?b=\"Piper\":q===2&&(b=\"JJ\");q=[];m.length>0&&q.push(`Automatically create a new ${b} workspace when the conversation starts`);n.length>0&&q.push(`Worktree from ${n.map(r=>ws(r)).join(\", \")}`);a=a?l.length>0?`${q.join(\", \")}, and reuse ${l.map(r=>ws(r)).join(\", \")}`:q.join(\", \"):void 0;return A.createElement(x6,{title:f?\"New Workspace\":\"New Worktree\",icon:A.createElement(Z,{name:\"call_split\",size:14,className:\"mt-0.5\"}),subtitle:a,\nclassName:g,onClick:()=>{h(wg.WORKTREE_SELECTOR_TOGGLE,\"new_worktree_item\",{extra:{enabled:\"true\",forkable_count:String(k.length),git_folder_count:String(n.length),google3_count:String(m.length),reused_folder_count:String(l.length)}});c();d(!1)}})};\nfunction Urc({startIndex:a,endIndexExclusive:b}){a+=1;return a===b?`Turn ${a}`:`Turns ${a}\\u2013${b}`}\nconst Zrc=({arg:a,timeMs:b,onJump:c})=>{var {data:d}=NCa(a);d=Qrc(d);return A.createElement(\"li\",null,A.createElement(\"button\",{type:\"button\",className:\"flex w-full min-w-0 cursor-pointer items-baseline gap-2 rounded-md px-1.5 py-1 text-left text-xs outline-none no-focus-ring hover:bg-foreground/5 focus-visible:bg-foreground/5\",onClick:()=>{c(a.turnIndex)}},A.createElement(\"span\",{className:\"shrink-0 text-[11px] tabular-nums text-muted-foreground\"},b===void 0?a.turnIndex+1:Trc.format(b)),A.createElement(\"span\",\n{className:Hi(\"min-w-0 truncate\",d?\"text-secondary-foreground\":\"text-muted-foreground\")},d||`Turn ${a.turnIndex+1}`)))};\nvar $rc=({chapter:a,turns:b,getTurnQueryArg:c,getChapterTitleArg:d,onJump:f})=>{var g=a.endIndexExclusive-a.startIndex;d=Wrc(d(a));var h=Xrc(d);g=[`${g} turn${g===1?\"\":\"s\"}`];d&&g.unshift(Vrc(a,b));var k=[];for(let l=a.startIndex;l<a.endIndexExclusive;l++)k.push(A.createElement(Zrc,{key:l,arg:c(l),timeMs:b[l]?.startTimeMs,onJump:f}));return A.createElement(\"div\",{\"data-testid\":\"conversation-navigator-group-card\",className:\"flex min-w-0 flex-col gap-1\"},A.createElement(\"button\",{type:\"button\",\"data-testid\":\"conversation-navigator-group-card-header\",\nonClick:()=>{f(a.startIndex)},className:\"-mx-1.5 -mt-1 flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-md px-1.5 py-1 text-left outline-none no-focus-ring hover:bg-foreground/5 focus-visible:bg-foreground/5\"},A.createElement(\"span\",{ref:h,\"data-titled\":d?\"true\":void 0,className:\"text-sm font-medium leading-snug text-foreground\"},d??Vrc(a,b)),A.createElement(\"span\",{className:\"text-[11px] leading-none tabular-nums text-muted-foreground\"},g.join(\" \\u00b7 \"))),A.createElement(\"ul\",{className:\"-mx-1.5 my-0 flex max-h-56 list-none flex-col overflow-y-auto p-0\"},\nk))};\nvar bsc=({arg:a,prefetchArgs:b,total:c,onJump:d})=>{var {data:f,error:g,isError:h,isLoading:k}=NCa(a),l=kl(),m=OH(b);b=b?.map(ICa).join();(0,A.useEffect)(()=>{var v=(m.current??[]).map(w=>l(nt.endpoints.getTurn.initiate(w)));return()=>{for(let w of v)w.unsubscribe()}},[b,m,l]);var n=Qrc(f),q=Em(f?.responsePreview??\"\",{codeBlock:\" \"}).replace(/\\s+/g,\" \").trim(),r=Rrc(f),t=typeof g===\"string\"?g:g?.message;b=!f&&k&&!h;var u=n;n||(u=A.createElement(\"span\",{className:\"text-muted-foreground\"},h?\"Couldn't load message\":\n\"No message text\"));a=a.turnIndex+1;n=A.createElement(A.Fragment,null,b?A.createElement(A.Fragment,null,A.createElement(\"span\",{className:\"sr-only\"},\"Loading\\u2026\"),A.createElement(asc,{count:2,lineClassName:\"h-[19px]\",barClassName:\"h-3\"}),A.createElement(asc,{count:3,lineClassName:\"h-[16.5px]\",barClassName:\"h-2.5\"})):A.createElement(\"span\",{className:\"line-clamp-2 break-words text-sm font-medium leading-[19px] text-foreground\"},u),q&&A.createElement(\"span\",{className:\"line-clamp-3 break-words text-xs leading-[16.5px] text-secondary-foreground\"},\nq),!n&&h&&t&&A.createElement(\"span\",{className:\"line-clamp-3 select-text break-words text-xs leading-[16.5px] text-muted-foreground\"},t),A.createElement(\"span\",{className:\"flex items-center justify-between gap-2 pt-0.5 text-[11px] leading-none tabular-nums text-muted-foreground\"},A.createElement(\"span\",null,a,\" of \",c),r&&A.createElement(\"span\",null,DW(r))));return d?A.createElement(\"button\",{type:\"button\",\"data-testid\":\"conversation-navigator-card\",\"aria-busy\":b||void 0,\"aria-label\":`Go to turn ${a} of ${c}`,\nonClick:()=>{window.getSelection()?.isCollapsed!==!1&&d()},className:Hi(\"flex min-w-0 flex-col gap-1.5\",\"-m-1.5 w-[calc(100%+0.75rem)] cursor-pointer rounded-lg p-1.5 text-left outline-none no-focus-ring hover:bg-foreground/5 focus-visible:bg-foreground/5\")},n):A.createElement(\"div\",{\"data-testid\":\"conversation-navigator-card\",\"aria-busy\":b||void 0,className:\"flex min-w-0 flex-col gap-1.5\"},n)};");
   const originalRange=f.window.Urc,originalGroup=f.window.$rc,originalWorktree=f.window.ejc;
   f.install();
+  const chapter={key:'fixture',startIndex:2},title='Custom  {count}, 7 turns',selections=[];
+  const chapterButton=f.window.zPd.type({chapter,label:`${title}, 1 turn`,onSelect:(...args)=>selections.push(args)}).props.children;
+  assert.equal(chapterButton.props['aria-label'],title+'，共 1 轮对话');
+  chapterButton.props.onClick({detail:0});
+  assert.deepEqual(selections,[[chapter.startIndex,true]]);
+  const directions=[];
+  for (const [direction,translated] of [['up','向上滚动对话轮次'],['down','向下滚动对话轮次']]) {
+    const scroll=f.window.APd({direction,onScroll:value=>directions.push(value)});
+    assert.equal(scroll.props['aria-label'],translated);
+    scroll.props.onClick();
+  }
+  assert.deepEqual(directions,['up','down']);
   assert.equal(f.window.Urc({startIndex:0,endIndexExclusive:1}),'第 1 轮对话');
   assert.equal(f.window.Urc({startIndex:0,endIndexExclusive:3}),'第 1–3 轮对话');
   const props={chapter:{startIndex:0,endIndexExclusive:2},turns:[],getTurnQueryArg:turnIndex=>({turnIndex}),getChapterTitleArg:()=>null,onJump:()=>{}};
@@ -5527,12 +6062,23 @@ test('2.29 schedule choices translate in their owner while preserving native sel
 });
 
 test('location descriptions translate their native prefix and preserve the project name and actions', () => {
-  const f=nativeFixture();
+  const f=nativeFixture({strings:{Cloud:'云端'}});
   f.evaluate(`var Location=()=>null,dj=(...values)=>values.filter(Boolean).join(' ');
     var projectLocation=({project,location,onSelectLocal,onSelectCloud})=>A.createElement(Location,{
       location,onSelectLocal,onSelectCloud,cloudDescription:'Runs in a cloud environment',
       localDescription:A.createElement(A.Fragment,null,'Uses your local clone,',' ',
         A.createElement('span',{className:'whitespace-nowrap'},project.name))});`);
+  f.evaluate(`var runLocation=({location,localMachine,busyLabel,hostLocations,cloudLabel='Remote',onSelectLocal})=>{
+    const name = localMachine.name ?? 'This Computer';
+    const host = hostLocations?.list.find(item => item.id === hostLocations.selectedId);
+    const title = host?.label ?? (location.kind === 'local' ? name : cloudLabel);
+    return A.createElement(A.Fragment,null,
+      A.createElement('button',{'data-testid':'location-selector-trigger','aria-label':'Where the agent runs, current: '+title},
+        null,A.createElement('span',null,title),null),
+      A.createElement('button',{'data-testid':'location-local',onClick:onSelectLocal},
+        A.createElement('span',null,A.createElement('span',null,name))),
+      A.createElement('button',{'data-testid':'location-cloud'},cloudLabel));
+  };`);
   f.evaluate(`var branchSelector=({resourceManagementProps:r})=>{
     const {selectedEnvironment:selected}=r,caption=selected.type==='copy'?'new worktree':r.envName;
     const footer='Keeps your checkout untouched';
@@ -5552,6 +6098,20 @@ test('location descriptions translate their native prefix and preserve the proje
   assert.equal(view.props.onSelectLocal,onSelectLocal);
   assert.equal(view.props.onSelectCloud,onSelectCloud);
   assert.equal(project.name,'Chat $&  Cloud');
+  const local = {kind:'local'};
+  const remote = {kind:'cloud'};
+  const runOptions = {location:local,localMachine:{},onSelectLocal};
+  const runLocation = options => f.window.runLocation({...runOptions,...options}).props.children;
+  assert.equal(runLocation()[0].props['aria-label'],'智能体运行位置：本机');
+  assert.equal(runLocation({location:remote})[0].props['aria-label'],'智能体运行位置：远程');
+  assert.equal(runLocation({location:remote,cloudLabel:'Cloud'})[0].props['aria-label'],'智能体运行位置：云端');
+  const hostLocations = {list:[{id:'host',kind:'machine',label:'Cloud'}],selectedId:'host'};
+  assert.equal(runLocation({hostLocations})[0].props['aria-label'],'智能体运行位置：Cloud');
+  const [localTrigger,localItem] = runLocation({localMachine:{name:'Remote'},busyLabel:'Cloning locally…'});
+  assert.equal(localTrigger.props['aria-label'],'智能体运行位置：Remote（正在克隆到本机…）');
+  assert.equal(localTrigger.props.children[1].props.children,'Remote');
+  assert.equal(localItem.props.children.props['data-ch-keep'],true);
+  assert.equal(localItem.props.onClick,onSelectLocal);
   const copy=f.window.branchSelector({resourceManagementProps:{selectedEnvironment:{type:'copy'},branchPill:{label:'Chat'}}}).props.children;
   assert.equal(copy[0].props.children,'Chat');assert.equal(copy[0].props['data-ch-keep'],true);
   assert.equal(copy[1].props.children[1],'新工作树');
@@ -5567,6 +6127,103 @@ test('location descriptions translate their native prefix and preserve the proje
   assert.equal(f.window.projectLocation(props).props.localDescription.props.children[0],'本机仓库：');
   f.uninstall()();assert.equal(f.window.projectLocation,original);
   assert.equal(f.window.projectLocation(props).props.localDescription.props.children[0],'Uses your local clone,');
+});
+
+test('automation summaries localize both layouts while retaining native links and names', () => {
+  const f = nativeFixture();
+  f.evaluate(`
+    var SummaryLink = () => null, PipelineValue = () => null;
+    function automationDetails({pipeline,project,model,continueRun,open}) {
+      const summary = '每天上午 9 点';
+      const schedule = A.createElement(SummaryLink,{testId:"automation-schedule-value",onClick:open},summary);
+      const projectPart = project && A.createElement(A.Fragment,null,' ','in',' ',
+        A.createElement(SummaryLink,{onClick:open},project));
+      const modelPart = model && A.createElement(A.Fragment,null,' ','with',' ',
+        A.createElement(SummaryLink,{onClick:open},model));
+      const mode = continueRun && A.createElement(A.Fragment,null,',',' ',
+        A.createElement(SummaryLink,{label:'Change conversation',onClick:open},'in the same conversation'));
+      return A.createElement('div',{'data-testid':"automation-settings"},pipeline
+        ? A.createElement(PipelineValue,{testId:'automation-model-value',
+          value:model+' · This computer'+(continueRun ? ' · Same conversation' : '')})
+        : A.createElement('p',null,'Runs',' ',schedule,projectPart,modelPart,' ','on this computer',mode,'.'),
+        A.createElement('span',{'data-testid':"automation-next-run"}));
+    }
+  `);
+  f.install();
+  const open=()=>{}, project='Settings $&', model='Gemini  $&';
+  const props={project,model,open,continueRun:true};
+  const items=value=>Array.isArray(value)
+    ? value.flatMap(items) : value?.props ? [value,...items(value.props.children)] : [value];
+  const detail=(options={})=>f.window.automationDetails({...props,...options}).props.children[0];
+  const text=node=>items(node).filter(item=>typeof item==='string').join('');
+  assert.equal(text(detail()),'每天上午 9 点在本机的 Settings $& 中使用 Gemini  $& 运行，继续同一对话。');
+  assert.equal(text(detail({continueRun:false,project:null,model:null})),'每天上午 9 点在本机运行。');
+  assert.equal(detail({pipeline:true}).props.value,'Gemini  $& · 本机 · 继续同一对话');
+  assert.equal(detail({pipeline:true,continueRun:false}).props.value,'Gemini  $& · 本机');
+  const links=items(detail()).filter(item=>item?.props?.onClick);
+  assert.equal(links.length,4);
+  assert.ok(links.every(item=>item.props.onClick===open));
+  assert.equal(links.at(-1).props.label,'更改对话模式');
+});
+
+test('project clone rows translate only the action and preserve names, repository labels and selection', () => {
+  const strings = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json',import.meta.url))).strings;
+  const f = nativeFixture({strings});
+  f.evaluate(`
+    var MenuItem = () => null;
+    function projectClones({items,projectNoun:noun,itemTestId:id,actionLabel:action,cloningProjectId,onSelect}) {
+      return items.length ? A.createElement(A.Fragment,null,items.map(item => A.createElement(MenuItem,{
+        'data-testid':id,'data-project-name':item.name,
+        description:item.id === cloningProjectId ? 'Cloning locally…' : item.name === item.repoLabel
+          ? action : item.repoLabel+' · '+action,
+        onClick:()=>onSelect(item)
+      },A.createElement('span',null,item.name)))) : A.createElement('div',null,'No matching ',noun);
+    }
+    function projectMenu({project,onCreate}) {
+      return A.createElement('div',{'data-testid':'project-selector-trigger'},
+        A.createElement(MenuItem,{'data-testid':'project-selector-new-remote-project',onClick:onCreate},
+          A.createElement('span',null,'New ',project)));
+    }
+    function hostCloneMenu({cloneableFromMachines:hosts,onSelect}) {
+      return A.createElement('div',null,...hosts.map(host=>A.createElement(MenuItem,{
+        key:host.id,triggerTestId:'project-selector-clone-from-local-trigger',
+        title:'Clone from '+host.name,onSelect,
+      })));
+    }
+  `);
+  const original = f.window.projectClones;
+  const adapters = f.install();
+  const project = Object.freeze({id:1,name:'Clone locally',repoLabel:'Repo · Settings'});
+  let selected;
+  const props = {items:[project],projectNoun:'projects',itemTestId:'project-selector-clone-remote-item',
+    actionLabel:'Clone locally',onSelect:item => {selected = item;}};
+  const row = options => f.window.projectClones({...props,...options}).props.children[0];
+  assert.equal(row().props.children.props.children,'Clone locally');
+  assert.equal(row().props.children.props['data-ch-keep'],true);
+  assert.equal(row().props['data-project-name'],'Clone locally');
+  assert.equal(row().props.description,'Repo · Settings · 克隆到本机');
+  assert.equal(row({items:[{...project,repoLabel:project.name}]}).props.description,'克隆到本机');
+  assert.equal(row({cloningProjectId:1}).props.description,'正在克隆到本机…');
+  assert.equal(row({itemTestId:'project-selector-clone-local-item',actionLabel:'Open in Remote'}).props.description,
+    'Repo · Settings · 在远程环境中打开');
+  assert.equal(row({itemTestId:'project-selector-clone-local-item',actionLabel:'Open in Cloud'}).props.description,
+    'Repo · Settings · 在云端环境中打开');
+  const onCreate = () => {};
+  const cloudItem = f.window.projectMenu({project:'Cloud Project',onCreate}).props.children;
+  assert.equal(cloudItem.props.children.props.children,'新建云端项目');
+  assert.equal(cloudItem.props.onClick,onCreate);
+  assert.equal(f.window.projectMenu({project:'Remote Project'}).props.children.props.children.props.children,'新建远程项目');
+  assert.equal(f.window.projectClones({...props,items:[],projectNoun:'workspaces'}).props.children,'未找到匹配的工作区。');
+  const hostItem=f.window.hostCloneMenu({cloneableFromMachines:[{id:'lab',name:'This Computer  $&'}],onSelect:props.onSelect}).props.children;
+  assert.equal(hostItem.props.title,'从 This Computer  $& 克隆');
+  assert.equal(hostItem.props.onSelect,props.onSelect);
+  row().props.onClick();
+  assert.equal(selected,project);
+  adapters.setStrings({'Clone locally':'克隆至本机'});
+  assert.equal(row().props.description,'Repo · Settings · 克隆至本机');
+  f.uninstall()();
+  assert.equal(f.window.projectClones,original);
+  assert.equal(row().props.description,'Repo · Settings · Clone locally');
 });
 
 
@@ -5611,6 +6268,27 @@ test('message time projection follows changing native timestamps and preserves c
   assert.equal(all(f.window.M_b({...input,formattedTime:'just now'})).find(n=>n.props['data-screenshot-volatile']===true).props.children,'just now');
 });
 
+
+test('remote message retry translates its pending control and keeps the delivery error and action', () => {
+  const f = nativeFixture();
+  f.evaluate(`
+    function retryRow({retrying,error,onClick}) {
+      return A.createElement('div',{"data-testid":"session-delivery-chip"},
+        A.createElement('span',null,error),
+        A.createElement('button',{"data-testid":"session-message-retry",disabled:retrying,onClick},
+          retrying?"Retrying…":"Retry"));
+    }
+  `);
+  f.install();
+  const onClick = () => {};
+  const row = f.window.retryRow({retrying:true,error:'Retrying…',onClick});
+  const [error,button] = row.props.children;
+  assert.equal(error.props.children,'Retrying…');
+  assert.equal(button.props.children,'正在重试…');
+  assert.equal(button.props.disabled,true);
+  assert.equal(button.props.onClick,onClick);
+  assert.equal(f.window.retryRow({retrying:false,onClick}).props.children[1].props.children,'重试');
+});
 
 test('current provider registry translates protocol-owned system notices without changing stored messages or replies', () => {
   const f=nativeFixture();f.window.eval=code=>f.evaluate(code);
@@ -5707,6 +6385,45 @@ test('voice picker handles current subtitle branches and all tones without chang
   assert.ok(text(refreshed.props.children[0]).startsWith('Gemini Live 提供技术支持 · '));
   f.uninstall()();assert.equal(f.window.nativePicker,original);
   assert.equal(f.window.nativePicker({voice:voices[0]}).props.children[2].props.children,'Clear and friendly');
+});
+
+test('voice transcript cards translate native pending animation and retain spoken summaries and card actions', () => {
+  const f=nativeFixture();
+  f.window.eval=source=>f.evaluate(source);
+  f.evaluate(`
+    var Shimmer=()=>null;
+    const NativeVoiceTranscript=({chat,onOpen})=>{
+      const title=chat.internal?'Live transcript':'Voice transcript';
+      const details='16:00 · 11s';
+      const summary=[chat.summary,...(chat.summaryPoints??[])].filter(Boolean).join('. ');
+      const aria='Open '+title+', '+details+(summary?'. '+summary:chat.summaryPending?'. Summarizing call':'');
+      return A.createElement('button',{'data-testid':'voice-transcript-card','aria-label':aria,onClick:onOpen},
+        A.createElement('span',{className:'truncate font-medium text-foreground'},title),
+        A.createElement('span',null,details),
+        summary?A.createElement('span',{'data-testid':'voice-transcript-summary-lead'},summary):
+          A.createElement('span',{'data-testid':'voice-transcript-summary-pending'},
+            A.createElement(Shimmer,{className:'text-muted-foreground'},'Summarizing call…')));
+    };
+    var nativeVoiceEvent=props=>A.createElement(NativeVoiceTranscript,props);
+  `);
+  f.install();
+  const onOpen=()=>assert.fail('rendering must not open the transcript');
+  const render=chat=>{
+    const card=f.window.nativeVoiceEvent({chat,onOpen});
+    return card.type(card.props);
+  };
+  const pending=render({summaryPending:true});
+  assert.equal(pending.props.onClick,onOpen);
+  assert.equal(pending.props['aria-label'],'打开语音转录，16:00 · 11s。正在总结通话…');
+  const [title,time,progress]=pending.props.children;
+  assert.equal(title.props.children,'语音转录');
+  assert.equal(time.props.children,'16:00 · 11s');
+  assert.equal(progress.props.children.type,f.window.Shimmer);
+  assert.equal(progress.props.children.props.children,'正在总结通话…');
+  const spoken='Speaker $&. Summarizing call';
+  const summary=render({internal:true,summaryPoints:[spoken],summaryPending:true});
+  assert.equal(summary.props['aria-label'],'打开实时转录，16:00 · 11s. '+spoken);
+  assert.equal(summary.props.children[2].props.children,spoken);
 });
 
 test('voice controls translate display copy while preserving shortcuts, speed values, actions and transcript data', () => {
@@ -6121,4 +6838,123 @@ test('2.34 automation draft translates its native default and preserves custom t
   assert.deepEqual(begin(copy), ['draft',copy]);
   adapters.setStrings({[copy]:'开始创建自动化'});
   assert.deepEqual(begin(), ['draft','[/automation](slashCommand;automation) 开始创建自动化']);
+});
+
+test('credential dialogs translate their own text and preserve names, option values and callbacks', () => {
+  const strings = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json',import.meta.url))).strings;
+  const f = nativeFixture({strings});
+  f.evaluate(`
+    var Dialog = () => null, Option = () => null, Button = () => null;
+    function credentialForm({label,project,save}) {
+      return A.createElement(Dialog,{title:'Replace environment variable: '+label,onSubmit:save},
+        A.createElement('div',{'data-testid':"credential-modal"},
+          A.createElement('textarea',{'data-testid':"credential-secret-input",value:'Open'}),
+          A.createElement(Option,{'data-testid':'credential-location-option-basic',value:'basic'},'Basic'),
+          A.createElement(Option,{'data-testid':'credential-scope-option-team',value:'team'},'Project: '+project)));
+    }
+    function credentialList({label,remove}) {
+      return A.createElement('div',{'data-testid':'environment-network-secrets-section'},
+        A.createElement('div',{'data-testid':'delete-credential-modal'},
+          A.createElement('div',null,'Are you sure you want to delete',' ',A.createElement('strong',null,label),'?',' ',
+            'Deleted environment variables cannot be recovered.'),
+          A.createElement(Button,{onClick:remove},'Delete')));
+    }
+    function credentialCard({label,missing,open}) {
+      return A.createElement('div',{'data-testid':'chat-credential-card'},
+        A.createElement(Button,{'data-testid':'chat-credential-card-action',onClick:open},missing?'Add env secret':'Configure'),
+        A.createElement(Dialog,{title:'Configure '+label,description:'Saved securely. Secret values are hidden after saving.'}));
+    }
+  `);
+  f.install();
+  const name = 'Open $&  variable';
+  const project = 'Open $&  project';
+  const action = () => {};
+  const form = f.window.credentialForm({label:name,project,save:action});
+  assert.equal(form.props.title.props.children,`替换环境变量：${name}`);
+  assert.equal(form.props.title.props['data-ch-keep'],true);
+  assert.equal(form.props.onSubmit,action);
+  const [input,auth,scope] = form.props.children.props.children;
+  assert.equal(input.props.value,'Open');
+  assert.equal(auth.props.value,'basic');
+  assert.equal(auth.props.children,'基本身份验证');
+  assert.equal(scope.props.value,'team');
+  assert.equal(scope.props.children,`项目：${project}`);
+
+  const [detail,deleteButton] = f.window.credentialList({label:name,remove:action}).props.children.props.children;
+  assert.equal(detail.props['data-ch-keep'],true);
+  assert.deepEqual(Array.from(detail.props.children,part=>part.props?.children ?? part),[
+    '确定删除“',name,'”？','删除后无法恢复环境变量。'
+  ]);
+  assert.equal(deleteButton.props.onClick,action);
+
+  const [button,configuration] = f.window.credentialCard({label:name,missing:true,open:action}).props.children;
+  assert.equal(button.props.children,'添加环境变量');
+  assert.equal(button.props.onClick,action);
+  assert.equal(configuration.props.title.props.children,`配置 ${name}`);
+});
+
+test('2.38 localizes native usage and sensitive confirmation controls while preserving receipt values', () => {
+  const f = nativeFixture();
+  f.evaluate(`
+    function Legend({label,tokens}) { return A.createElement('div',null,label,tokens); }
+    function Usage({percent,compacted}) {
+      return A.createElement('div',{'data-testid':'context-usage-panel'},
+        A.createElement('div',null,'Context Window'),
+        A.createElement('span',null,percent,'% used'),
+        A.createElement('span',null,'4.2K',' of',' ','10K',' tokens'),
+        A.createElement('div',{role:'img','aria-label':percent+'% of the context window used'}),
+        A.createElement(Legend,{label:'Free',tokens:5800}),
+        compacted && A.createElement('p',null,'Compacted since the last response; counts update after the next one.'));
+    }
+    function Field({label,value}) { return A.createElement('div',null,label,':',value); }
+    function Receipt({hostAppName:app,receipt}) {
+      return A.createElement('div',null,
+        A.createElement('div',{className:'font-medium'},'Verified by '+app),
+        A.createElement('img',{'data-testid':'computer-confirmation-crop',alt:'Screenshot of target',src:receipt.cropDataUrl}),
+        A.createElement(Field,{label:'Action',value:'Send · '+receipt.method}),
+        A.createElement(Field,{label:'Text to send',value:receipt.textToSend}),
+        A.createElement(Field,{label:'Site',value:receipt.host}));
+    }
+    function Confirm({app,summary,takeOver,confirmParkedOp,sourceLabel}) {
+      const onClick = () => confirmParkedOp('take_over');
+      return A.createElement('div',{'data-testid':'computer-confirmation-card'},
+        A.createElement('div',{className:'font-medium'},'Confirm before the agent continues',A.createElement('span',null,' · ',sourceLabel)),
+        takeOver && A.createElement('div',null,"You're in control — the agent has stopped. Finish in",' ',app,', then message the agent if you want it to continue.'),
+        A.createElement('div',{'data-testid':'computer-confirmation-agent'},
+          A.createElement('div',{className:'font-medium'},"Agent's description (not verified)"),
+          A.createElement('div',{className:'whitespace-pre-wrap break-words'},summary)),
+        A.createElement('button',{'data-testid':'computer-confirmation-take-over',onClick},'Take over myself'));
+    }`);
+  f.install();
+  const usage = f.window.Usage({percent:42,compacted:true}).props.children;
+  assert.deepEqual(Array.from(usage[1].props.children),['已用 ',42,'%']);
+  assert.deepEqual(Array.from(usage[2].props.children),['4.2K',' / ','10K',' Token']);
+  assert.equal(usage[3].props['aria-label'],'上下文窗口已用 42%');
+  assert.equal(usage[4].props.label,'可用');
+  assert.equal(usage[4].props.tokens,5800);
+
+  const path = '/tmp/Confirm before the agent continues.txt';
+  const choice = [];
+  const card = f.window.Confirm({app:'Open',summary:'This request is no longer available.',takeOver:true,
+    sourceLabel:path,confirmParkedOp:event=>choice.push(event)});
+  const [heading,takeover,agent,button] = card.props.children;
+  assert.equal(card.props['data-ch-keep'],true);
+  assert.equal(heading.props.children[0],'确认后，智能体才能继续');
+  assert.equal(heading.props.children[1].props.children[1],path);
+  assert.equal(takeover.props.children[1],'Open');
+  assert.equal(agent.props.children[0].props.children,'智能体提供的说明（未经验证）');
+  assert.equal(agent.props.children[1].props.children,'This request is no longer available.');
+  assert.equal(button.props.children,'由我接管');
+  button.props.onClick();
+  assert.deepEqual(choice,['take_over']);
+
+  const host = 'https://example.invalid/open';
+  const receipt = f.window.Receipt({hostAppName:'Open',receipt:{appName:'Open',element:{role:'button',label:path},
+    cropDataUrl:'data:image/mock',method:'type',textToSend:'Delete',host}}).props.children;
+  assert.equal(receipt[0].props.children,'已由 Open 验证');
+  assert.equal(receipt[1].props.src,'data:image/mock');
+  assert.equal(receipt[2].props.value,'发送 · type');
+  assert.equal(receipt[3].props.value,'Delete');
+  assert.equal(receipt[4].props.label,'网站');
+  assert.equal(receipt[4].props.value,host);
 });

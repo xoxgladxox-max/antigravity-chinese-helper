@@ -21,23 +21,25 @@ export const orchestratorEffortLiteralProfiles = [
 export function collectOrchestratorEffortSites(buffer, metadata) {
   const fn = metadata.functions.get(effort);
   if (!fn) return [];
+  const bracketed = (preceding, renderOffset) => ({
+    literals:[[0,8,1,2,'[']], guards:[[0x24,0xaa0203e6]],
+    verifiedCalls:[[-0x18,preceding],[0x28,'runtime.concatstring3'],
+      [renderOffset,model + 'renderEffortText']],
+    pointerRegister:3, lengthRegister:4,
+  });
   const layouts = [
     // Compact: the middle argument of "[" + label + "]".
-    {literals:[[0x198,0x1a0,1,2,'[']], guards:[[0x1bc,0xaa0203e6]],
-      verifiedCalls:[[0x180,model + 'renderSlideChevron'],[0x1c0,'runtime.concatstring3'],[0x210,model + 'renderEffortText']],
-      pointerRegister:3, lengthRegister:4},
+    {layouts:[0x78,0x80].map(offset => bracketed(model + 'renderSlideChevron', offset))},
     // The focused label was passed directly to renderEffortText until 1.5.17,
     // which brackets its display copy. Both layouts keep the original style key.
     {layouts:[
       {literals:[], guards:[[0x6c8,0xb24003e4],[0x6c0,0xaa0003e2],[0x6c4,0xaa0103e3]],
         verifiedCalls:[[0x6d4,model + 'renderEffortText']], pointerRegister:2, lengthRegister:3},
-      {literals:[[0x68c,0x694,1,2,'[']], guards:[[0x6b0,0xaa0203e6]],
-        verifiedCalls:[[0x674,'runtime.concatstring2'],[0x6b4,'runtime.concatstring3'],[0x704,model + 'renderEffortText']],
-        pointerRegister:3, lengthRegister:4},
+      ...[0x78,0x80].map(offset => bracketed('runtime.concatstring2', offset)),
     ]},
     // Unfocused: the row builds a one-element []string for Style.Render.
-    {literals:[], guards:[[0x900,0xa9001363],[0x93c,0xb24003e1],[0x940,0xaa0103e2]],
-      verifiedCalls:[[0x8d4,'runtime.concatstring2'],[0x944,render]], pointerRegister:3, lengthRegister:4},
+    {literals:[], guards:[[0,0xa9001363],[0x3c,0xb24003e1],[0x40,0xaa0103e2]],
+      verifiedCalls:[[-0x2c,'runtime.concatstring2'],[0x44,render]], pointerRegister:3, lengthRegister:4},
   ];
   return layouts.map(layout => {
     const resolve = layout.layouts ? relocateStatusLiteralLayouts : relocateStatusLiteralGroup;

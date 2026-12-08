@@ -270,10 +270,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
         restartItem.isHidden = false
         if let failure = desktopRun?.restartFailure {
             statusLine.title = failure
-        } else if desktopRun?.needsAutomaticRestart(status: value, now: now) == true {
-            restartAntigravity(app)
         } else {
-            statusLine.title = "Antigravity 已打开 · 等待连接本机调试接口"
+            statusLine.title = "正在等待本机连接 · 可手动重新启动并汉化"
         }
     }
 
@@ -294,17 +292,15 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
     private func observeDesktopRun(_ app: NSRunningApplication) {
         let pid = app.processIdentifier
         guard let launchDate = AntigravityRun.launchDate(of: pid) else { desktopRun = nil; return }
-        if let run = desktopRun, run.pid == pid, run.launchDate == launchDate,
-           run.debugPortRequested != nil || run.restartFailure != nil { return }
-        desktopRun = AntigravityRun(pid: pid, launchDate: launchDate, debugPortRequested: AntigravityRun.debugPortRequested(by: pid))
+        if desktopRun?.pid != pid || desktopRun?.launchDate != launchDate {
+            desktopRun = AntigravityRun(pid: pid, launchDate: launchDate)
+        }
     }
 
     private func canRestart(_ app: NSRunningApplication, status: RunnerStatus, now: Date) -> Bool {
-        guard canLaunchAntigravity, status.isWaitingForApp else { return false }
+        guard canLaunchAntigravity, !app.isTerminated else { return false }
         observeDesktopRun(app)
-        if status.discoveredAt == nil { return true } // Older runners reported only the waiting state.
-        guard let launchDate = desktopRun?.launchDate else { return false }
-        return status.discoveryDate(since: launchDate, now: now) != nil
+        return status.canOfferManualRestart(since: desktopRun?.launchDate, now: now)
     }
 
     @objc private func restartUnconnectedAntigravity() {
@@ -312,12 +308,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidatio
             refreshStatus()
             return
         }
-        restartAntigravity(app)
-    }
-
-    private func restartAntigravity(_ app: NSRunningApplication) {
-        guard canLaunchAntigravity, !app.isTerminated else { return }
-        logRecovery("请求 Desktop 正常退出（PID \(app.processIdentifier)）")
+        logRecovery("按菜单请求 Desktop 正常退出（PID \(app.processIdentifier)）")
         let pid = app.processIdentifier
         desktopRun?.restartFailure = nil
         guard app.terminate() else {

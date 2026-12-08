@@ -240,6 +240,7 @@ async function loadBundle() {
     globalThis.${helperKey} = (${swarmSource.trim().replace(/;\s*$/, '')})(${JSON.stringify(dictionary)});
   })()`;
   const auxiliaryDictionary = Object.fromEntries(Object.entries(dictionary.strings || dictionary).filter(([key]) => key.startsWith('aux-ui:')));
+  const nativeUiDictionary = Object.fromEntries(Object.entries(dictionary.strings || dictionary).filter(([key]) => key.startsWith('desktop-native:')));
   const auxiliaryExpression = `(() => {
     const kind = ${auxiliaryIdentity};
     if (!kind || !document.body || globalThis.${helperKey}) return;
@@ -250,7 +251,7 @@ async function loadBundle() {
   new Function(expression);
   new Function(swarmExpression);
   return {
-    expression, dictionary, sourceMtime: sourceStat.mtimeMs, dictionaryMtime: dictionaryStat.mtimeMs,
+    expression, dictionary, nativeUiDictionary, sourceMtime: sourceStat.mtimeMs, dictionaryMtime: dictionaryStat.mtimeMs,
     auxiliary: {expression:auxiliaryExpression, sourceMtime:auxiliarySourceStat.mtimeMs, dictionary:auxiliaryDictionary},
     swarm: {expression:swarmExpression, sourceMtime:swarmSourceStat.mtimeMs}, loadedAt:new Date().toISOString(),
   };
@@ -491,10 +492,13 @@ function reload() {
     }
     bundle = nextBundle;
     bundleError = null;
-    await Promise.all([...sessions.values()].map(async (session) => {
-      try { await install(session, session.sourceMtime === sessionRenderer(session).sourceMtime ? 'refresh' : 'replace'); }
-      catch { lastError = 'renderer-reload-failed'; }
-    }));
+    await Promise.all([
+      backend?.refreshNativeUi(bundle.nativeUiDictionary).catch(() => { lastError = 'native-ui-reload-failed'; }),
+      ...[...sessions.values()].map(async (session) => {
+        try { await install(session, session.sourceMtime === sessionRenderer(session).sourceMtime ? 'refresh' : 'replace'); }
+        catch { lastError = 'renderer-reload-failed'; }
+      }),
+    ]);
     await saveStatus();
     return snapshot();
   })().finally(() => {
@@ -620,6 +624,7 @@ async function main() {
   bundle = await loadBundle();
   if (!(await startServer())) return;
   backend = createBackendManager({stateDir, runtimeDir, contextOverridesEnabled:CONTEXT_OVERRIDES_ENABLED,
+    nativeUiDictionary:bundle.nativeUiDictionary,
     onChange:() => { void publishBackendStatus(); }});
   await backend.ready;
   await writeFile(pidPath, `${process.pid}\n`, { mode: 0o600 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -33,7 +33,7 @@ test('matches Desktop retry selection, cumulative cache input and last-ten arith
     const insert = database.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
     for (let i = 1; i <= 12; i++) {
       const chat = message(bytes(4, i === 12 ? usage(999, 999, 999) : usage(100, i * 10, 20)),
-        ...(i === 12 ? [bytes(17, bytes(2, usage(80, 120, 40))), bytes(17, bytes(3, 'retry without usage'))] : []),
+        ...(i === 12 ? [bytes(17, bytes(2, message(usage(80, 120, 40), scalar(4, 16)))), bytes(17, bytes(3, 'retry without usage'))] : []),
         bytes(11, duration(1)), bytes(12, duration(1)),
         bytes(9, message(bytes(10, message(scalar(1, 2400), scalar(4, 256000))), scalar(2, 18446744073709551615n))));
       insert.run(i, bytes(1, chat));
@@ -46,7 +46,77 @@ test('matches Desktop retry selection, cumulative cache input and last-ten arith
     assert.equal(value.tps, 37.5);
     assert.equal(value.ttftMs, 1000);
     assert.equal(value.samples, 10);
-    assert.deepEqual(value.context, {used:2400, window:null, compactAt:256000});
+    assert.deepEqual(value.context, {used:136, window:null, compactAt:256000, isEstimate:false});
+  });
+});
+
+test('only a completed compaction replaces measured input until a newer request reports usage', async () => {
+  await fixture(async ({database, path}) => {
+    const put = database.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+    const step = database.prepare('INSERT INTO steps VALUES (?, 23, ?, NULL, ?)');
+    const chat = (index, measured) => message(bytes(2, integer(index)), bytes(1, message(
+      bytes(9, bytes(10, message(scalar(1, 539412), scalar(4, 512000)))),
+      ...(measured ? [bytes(4, measured)] : []))));
+    const read = async () => (await collectCliHudMetrics({databasePath:path})).context;
+    put.run(1, chat(410, usage(1200, 80, 508000)));
+    put.run(2, chat(414)); // A request without billing data cannot displace the last measurement.
+    step.run(420, 2, bytes(30, message(scalar(1, 2), bytes(5, 'x'.repeat(64)))));
+    step.run(430, 3, bytes(30, message(scalar(1, 3), scalar(9, 1)))); // Intent-only.
+    assert.equal((await read()).used, 509200);
+    database.exec('UPDATE steps SET status = 3 WHERE idx = 420');
+    put.run(3, chat(440)); // Already after completion, usage still pending.
+    const compacted = await read();
+    assert.equal(compacted.isEstimate, true);
+    assert.equal(compacted.used, 16); // Native fallback for the 64-byte summary.
+    assert.equal(compacted.compactAt, 512000);
+    put.run(4, chat(450, usage(4000, 80, 19000)));
+    assert.deepEqual(await read(), {used:23000, window:null, compactAt:512000, isEstimate:false});
+  });
+});
+
+test('a v5 cache keeps observed activity while retrying the new context reading', async () => {
+  await fixture(async ({database, path, cacheDir}) => {
+    database.exec('INSERT INTO steps (idx,step_type,status) VALUES (0,15,3)');
+    const opts = {databasePath:path,cacheDir,includeSubagents:false};
+    await collectCliHudMetrics(opts);
+    const cachePath = join(cacheDir, 'conversation.db.metrics.json');
+    const old = JSON.parse(await readFile(cachePath,'utf8'));
+    old.version = 5;
+    old.snapshot.context = {used:539412, compactAt:512000, window:null};
+    old.observed = [[2000,7000]];
+    database.exec('ALTER TABLE gen_metadata RENAME TO temporarily_unavailable');
+    await writeFile(cachePath,JSON.stringify(old));
+    const waiting = await collectCliHudMetrics(opts);
+    assert.equal(waiting.context.used,null);
+    assert.equal(waiting.activeMs,5000);
+    database.exec('ALTER TABLE temporarily_unavailable RENAME TO gen_metadata');
+    database.prepare('INSERT INTO gen_metadata VALUES (0,?)').run(bytes(1,bytes(4,usage(2000,42,8000))));
+    const updated = await collectCliHudMetrics(opts);
+    assert.equal(updated.context.used,10000);
+    assert.equal(updated.context.isEstimate,false);
+    assert.equal(updated.activeMs,5000);
+  });
+});
+
+test('a manual /compact uses the transcript estimate when the checkpoint carries fallback summary text', async () => {
+  await fixture(async ({database,path}) => {
+    const group = message(scalar(2,7),scalar(4,500));
+    const before = message(scalar(1,1100),bytes(3,bytes(1,group)));
+    const chat = message(bytes(4,usage(400,17,500)),bytes(9,bytes(10,before)));
+    database.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(0,message(scalar(2,10),bytes(1,chat)));
+    const step = database.prepare('INSERT INTO steps VALUES (?, ?, 3, ?, ?)');
+    const command = bytes(2,bytes(27,bytes(1,bytes(1,'compact'))));
+    step.run(11,14,null,bytes(19,bytes(3,command)));
+    const summaryUsage = message(scalar(2,50),scalar(3,120),scalar(9,20));
+    const checkpoint = message(scalar(17,1),bytes(5,'fallback'),bytes(19,'12345678'));
+    step.run(12,23,bytes(28,bytes(2,summaryUsage)),bytes(30,checkpoint));
+    const {context} = await collectCliHudMetrics({databasePath:path});
+    // 900 reported input minus 500 conversation, plus 100 summary and 2 carried.
+    assert.equal(context.used,502);
+    assert.equal(context.isEstimate,true);
+    database.prepare('UPDATE steps SET step_payload = ? WHERE idx = 11')
+      .run(bytes(19,bytes(3,bytes(1,'regular message'))));
+    assert.equal((await collectCliHudMetrics({databasePath:path})).context.used,404);
   });
 });
 

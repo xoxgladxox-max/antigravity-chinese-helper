@@ -78,17 +78,25 @@ const lifetime = setInterval(()=>{if(fs.existsSync(${JSON.stringify(directory)}+
 `);
   const sessions = [];
   t.after(async () => {
-    for (let round = 1; round <= rounds; round++) {
-      await writeFile(join(directory, `exit-${round}`), '');
-      await writeFile(join(directory, `ready-${round}`), '');
-    }
     for (const session of sessions) {
       await session.restore().catch(() => {});
-      if (session.process && session.process.exitCode === null && session.process.signalCode === null) {
-        const exited = once(session.process, 'exit');
-        session.process.kill(); // Only the Node fixture created by this test.
-        await exited;
-      }
+    }
+    for (const { process: app } of sessions) {
+      if (!app?.pid) continue; // Reattached sessions did not launch an app.
+      // The launcher gives each fixture its own group. Its mock backends can
+      // still be alive after the group leader exits.
+      const group = -app.pid;
+      try { process.kill(group, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+      await until(() => {
+        try { process.kill(group, 0); return false; }
+        catch (error) {
+          if (error.code === 'ESRCH') return true;
+          // macOS can report EPERM while a killed group member awaits reaping.
+          if (error.code === 'EPERM') return false;
+          throw error;
+        }
+      });
     }
     await rm(directory, { recursive: true, force: true });
   });
@@ -125,6 +133,20 @@ const lifetime = setInterval(()=>{if(fs.existsSync(${JSON.stringify(directory)}+
     },
   };
 }
+
+test('fixture cleanup reaps a mock backend after its app is killed', async t => {
+  let backendPid;
+  await t.test('leave a stopped backend in the fixture process group', async childTest => {
+    const f = await fixture(childTest, 1, true);
+    const session = await f.start(async () => {});
+    backendPid = await session.ready;
+    process.kill(backendPid, 'SIGSTOP');
+    const exited = once(session.process, 'exit');
+    session.process.kill('SIGKILL');
+    await exited;
+  });
+  assert.throws(() => process.kill(backendPid, 0), { code: 'ESRCH' });
+});
 
 test('spawn returns immediately and fragmented ready lines gate stdout and stderr before app consumption', async t => {
   const f = await fixture(t, 2, false, true);

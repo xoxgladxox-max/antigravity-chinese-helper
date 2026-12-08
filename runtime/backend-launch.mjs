@@ -6,6 +6,10 @@ import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CdpClient } from './cdp.mjs';
+import { configureDesktopUpdates } from './desktop-update.mjs';
+import { installDesktopNativeUi } from './desktop-native-ui.mjs';
+import { installDesktopNativeMenus } from './desktop-native-menu.mjs';
+import { installDesktopNativeDialogs } from './desktop-native-dialogs.mjs';
 
 const adapterKey = '__antigravityChineseBackendAdapter';
 const adapterSource = 'antigravity-chinese-helper://backend-launch';
@@ -57,7 +61,24 @@ async function inspectorAtPort(port, signal) {
   return null;
 }
 
-async function waitForInspector(child, timeoutMs) {
+// open -W stays alive with the bundle but has a different PID. Only this
+// launch has the marker, even if another copy of Desktop starts concurrently.
+async function launchedBundlePid(marker, executable, signal) {
+  try {
+    const { stdout } = await exec('/usr/bin/pgrep', ['-f', marker], { signal });
+    const pids = stdout.trim().split(/\s+/).join(',');
+    const result = await exec('/bin/ps', ['-p', pids, '-o', 'pid=,comm='], { signal });
+    for (const line of result.stdout.split('\n')) {
+      const match = /^\s*(\d+)\s+(.+)$/.exec(line);
+      if (match?.[2] === executable) return Number(match[1]);
+    }
+  } catch (error) {
+    if (error.code !== 1 || error.stderr?.trim()) throw error;
+  }
+  return null;
+}
+
+async function waitForInspector(child, timeoutMs, locatePid) {
   const controller = new AbortController();
   const { signal } = controller;
   const timeout = new Error('Main inspector startup timed out');
@@ -68,10 +89,12 @@ async function waitForInspector(child, timeoutMs) {
   child.once('error', onError);
   child.once('exit', onExit);
   try {
+    let pid;
     while (!signal.aborted) {
       // A failed spawn has no PID; keep its error listener until Node reports it.
-      if (Number.isInteger(child.pid) && child.pid > 0) {
-        for (const port of await inspectorPorts(child.pid, signal)) {
+      pid ??= locatePid ? await locatePid(signal) : child.pid;
+      if (Number.isInteger(pid) && pid > 0) {
+        for (const port of await inspectorPorts(pid, signal)) {
           const remaining = Math.ceil(deadline - performance.now());
           if (remaining <= 0) throw timeout;
           try {
@@ -79,7 +102,7 @@ async function waitForInspector(child, timeoutMs) {
             const probe = AbortSignal.any([signal, AbortSignal.timeout(Math.min(500, remaining))]);
             const url = await inspectorAtPort(port, probe);
             signal.throwIfAborted();
-            if (url) return url;
+            if (url) return {pid, url};
           } catch (error) {
             if (signal.aborted) throw signal.reason;
             // The owned process may also expose Chromium CDP or its host bridge.
@@ -101,7 +124,7 @@ async function waitForInspector(child, timeoutMs) {
 
 // Initial launch supplies lexical require; reconnect runs in the global context.
 // This function must remain self-contained: its source runs inside Electron.
-function installSpawnAdapter(config, pausedChild) {
+function installSpawnAdapter(config, pausedChild, configureUpdates, installNativeUi, installMenus, installDialogs) {
   const load = typeof require === 'function' ? require : process.mainModule?.require.bind(process.mainModule);
   if (!load) throw new Error('Main-process CommonJS loader is unavailable');
   const childProcess = load('child_process');
@@ -183,9 +206,16 @@ function installSpawnAdapter(config, pausedChild) {
     for (const cleanup of waiting) cleanup();
     if (childProcess.spawn === helperBackendSpawn) childProcess.spawn = original;
     if (globalThis[config.key] === state) delete globalThis[config.key];
+    try { state.nativeUi?.uninstall(); }
+    catch (error) { console.warn('[Desktop] 无法恢复原生菜单与对话框文字', error.message); }
   };
   childProcess.spawn = helperBackendSpawn;
   globalThis[config.key] = state;
+  if (process.platform === 'darwin' && process.versions.electron && process.env.ELECTRON_OZONE_PLATFORM_HINT !== 'headless') {
+    configureUpdates(load, () => state.active).catch(error => console.warn('[Desktop] 更新安装继续使用官方设置', error.message));
+    try { state.nativeUi = installNativeUi(load('electron'), config.nativeUiDictionary, installMenus, installDialogs); }
+    catch (error) { console.warn('[Desktop] 无法加载原生菜单与对话框翻译', error.message); }
+  }
   const waitingForReady = pausedChild?.pid && previousSourceURL === config.pausedSourceURL && pausedChild.pid === pending?.pid;
   if (waitingForReady) watchBackendReady(pausedChild, ++state.sequence);
   return { sequence, previousSourceURL, waitingForReady: Boolean(waitingForReady) };
@@ -206,7 +236,7 @@ async function validateBackendOptions({ enabled, officialBackendPath, helperBack
 
 function createBackendController({
   child = null, appPid, officialBackendPath, helperBackendPath, backendArgs,
-  onBackendSpawn, onStateChange, timeoutMs,
+  onBackendSpawn, onStateChange, timeoutMs, nativeUiDictionary,
 }) {
   const firstBackend = deferred();
   const firstPause = deferred();
@@ -329,24 +359,36 @@ function createBackendController({
     await client.call('NodeRuntime.notifyWhenWaitingForDisconnect', { enabled: true });
   };
   const install = async (frame, legacyPause = null) => {
-    const config = { key: adapterKey, owner, sourceURL, officialBackendPath, helperBackendPath, backendArgs,
+    const config = { key: adapterKey, owner, sourceURL, officialBackendPath, helperBackendPath, backendArgs, nativeUiDictionary,
       pausedSourceURL: legacyPause?.source };
     const childExpression = legacyPause ? 'child' : 'undefined';
-    const expression = `(${installSpawnAdapter.toString()})(${JSON.stringify(config)},${childExpression})\n//# sourceURL=${sourceURL}`;
+    const callbacks = [configureDesktopUpdates, installDesktopNativeUi, installDesktopNativeMenus, installDesktopNativeDialogs];
+    const expression = `(${installSpawnAdapter.toString()})(${JSON.stringify(config)},${childExpression},${callbacks.map(callback => callback.toString()).join(',')})\n//# sourceURL=${sourceURL}`;
     const state = await evaluate(expression, frame);
     if (!Number.isInteger(state?.sequence)) throw new Error('Backend adapter was not installed');
     installed = true;
+    if (config.nativeUiDictionary !== nativeUiDictionary) {
+      void session.refreshNativeUi(nativeUiDictionary).catch(error => console.warn('[Desktop] 无法刷新原生菜单', error.message));
+    }
     transition({ sequence: state.sequence });
     return state;
   };
 
   const session = {
-    process: child,
-    appPid,
+    get process() { return child?.pid === appPid ? child : null; },
+    get appPid() { return appPid; },
     get inspectorUrl() { return inspectorUrl; },
     ready: firstBackend.promise,
     getStatus: () => ({ ...status }),
     getConnectionInfo: () => ({ appPid, inspectorUrl, backendPid: status.backendPid }),
+    async refreshNativeUi(dictionary) {
+      nativeUiDictionary = dictionary;
+      if (!active || !installed || !client?.connected) return;
+      await evaluate(`(() => {
+        const state = globalThis[${JSON.stringify(adapterKey)}];
+        if (state?.owner === ${JSON.stringify(owner)}) state.nativeUi?.refresh(${JSON.stringify(dictionary)});
+      })()`);
+    },
     restore() {
       if (status.phase === 'exiting' || status.phase === 'exited') return Promise.resolve();
       if (restorePromise) return restorePromise;
@@ -402,10 +444,13 @@ function createBackendController({
   child?.once('exit', () => finishApplication('exited'));
 
   return {
-    async initialize(url, backendPid = null) {
+    async initialize(endpoint, backendPid = null) {
       transition({ phase: 'starting' });
       try {
-        inspectorUrl = await url;
+        const target = await endpoint;
+        appPid = target.pid;
+        inspectorUrl = target.url;
+        status.appPid = appPid;
         waitingForInitialPause = backendPid === null;
         await connectMain();
         if (status.phase === 'exiting' || status.phase === 'exited') throw new Error('Antigravity 已结束执行');
@@ -466,23 +511,27 @@ function createBackendController({
  * 活应用上的失败保留暂停点供 restore 恢复；原生注入的清理由调用方负责。
  */
 export async function launchBackendApp({
-  enabled, appExecutable, officialBackendPath, helperBackendPath,
+  enabled, appExecutable, appBundlePath, officialBackendPath, helperBackendPath,
   appArgs = [], backendArgs = [], env = process.env,
-  onBackendSpawn, onStateChange, timeoutMs = 15000,
+  onBackendSpawn, onStateChange, timeoutMs = 15000, nativeUiDictionary = {},
 }) {
   await validateBackendOptions({ enabled, officialBackendPath, helperBackendPath, backendArgs, onBackendSpawn });
   if (typeof appExecutable !== 'string' || !isAbsolute(appExecutable)) throw new TypeError('Application executable must be absolute');
   await access(appExecutable, constants.X_OK);
   if (!Array.isArray(appArgs) || appArgs.some(arg => typeof arg !== 'string')) throw new TypeError('Application arguments must be an array of strings');
   if (appArgs.some(arg => /^--(?:inspect|debug)(?:-|=|$)/.test(arg))) throw new Error('Main inspector arguments are managed by the launcher');
-  const child = spawn(appExecutable, ['--inspect-brk=127.0.0.1:0', ...appArgs], {
+  const args = ['--inspect-brk=127.0.0.1:0', ...appArgs];
+  const marker = appBundlePath && randomUUID();
+  const child = spawn(appBundlePath ? '/usr/bin/open' : appExecutable,
+    appBundlePath ? ['-n', '-W', '-a', appBundlePath, '--args', ...args, `--antigravity-helper-launch=${marker}`] : args, {
     // The app outlives this helper. Its console must never retain a pipe whose
     // reader disappears when the helper exits, causing an unhandled EPIPE.
     stdio: 'ignore', env, detached: true,
   });
-  const controller = createBackendController({ child, appPid: child.pid ?? null, officialBackendPath,
-    helperBackendPath, backendArgs, onBackendSpawn, onStateChange, timeoutMs });
-  return controller.initialize(waitForInspector(child, timeoutMs));
+  const controller = createBackendController({ child, appPid: appBundlePath ? null : child.pid ?? null, officialBackendPath,
+    helperBackendPath, backendArgs, onBackendSpawn, onStateChange, timeoutMs, nativeUiDictionary });
+  return controller.initialize(waitForInspector(child, timeoutMs,
+    appBundlePath ? signal => launchedBundlePid(marker, appExecutable, signal) : null));
 }
 
 /**
@@ -495,7 +544,7 @@ export async function launchBackendApp({
  */
 export async function connectBackendApp({
   enabled, inspectorUrl, appPid, backendPid, officialBackendPath, helperBackendPath,
-  backendArgs = [], onBackendSpawn, onStateChange, timeoutMs = 15000,
+  backendArgs = [], onBackendSpawn, onStateChange, timeoutMs = 15000, nativeUiDictionary = {},
 }) {
   await validateBackendOptions({ enabled, officialBackendPath, helperBackendPath, backendArgs, onBackendSpawn });
   if (!Number.isInteger(appPid) || appPid <= 0 || !Number.isInteger(backendPid) || backendPid <= 0) {
@@ -505,8 +554,8 @@ export async function connectBackendApp({
     throw new TypeError('Saved main inspector must be a loopback WebSocket URL');
   }
   const controller = createBackendController({ appPid, officialBackendPath, helperBackendPath,
-    backendArgs, onBackendSpawn, onStateChange, timeoutMs });
-  return controller.initialize(inspectorUrl, backendPid);
+    backendArgs, onBackendSpawn, onStateChange, timeoutMs, nativeUiDictionary });
+  return controller.initialize({pid: appPid, url: inspectorUrl}, backendPid);
 }
 
 /** Remove a saved helper wrapper without installing or attaching any adapter. */

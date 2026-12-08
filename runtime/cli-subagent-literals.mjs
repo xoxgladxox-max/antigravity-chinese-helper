@@ -7,6 +7,7 @@ const detail = model + 'SubagentDetailModel.';
 const agents = model + 'AgentsModel.';
 const selections = model + '(*AgentsModel).refreshSelections';
 const concat = 'runtime.concatstring2';
+const applyOnExit = 'Prepared switch to default agent (will apply on exit).';
 
 function literals(name, entries, verifiedCalls = []) {
   return { name, optional:true, resolve:relocateStatusLiteralGroup,
@@ -31,10 +32,10 @@ export const cliSubagentLiteralProfiles = [
   literal(agents + 'Update.func3', 'Already using default agent.', 2, 3, 8,
     [20, cli + 'store/store.(*Manager).addCommandOutputWith']),
   formats(agents + 'Update.func4', ['Prepared switch to default agent (will %s on exit).']),
-  literals(agents + 'Update.func4', [
-    [0, -4, 0, 1, 'Prepared switch to default agent (will apply on exit).'],
-    [16, 12, 0, 1, 'Prepared switch to default agent (will apply on exit).'],
-  ]),
+  {name:agents + 'Update.func4', optional:true, resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[[0,-4,0,1,applyOnExit],[16,12,0,1,applyOnExit]]},
+    {literals:[[0,-4,0,1,applyOnExit]], guards:[[8,0xf9400442],[12,0xd503201f]]},
+  ]},
   literal(agents + 'Update.func5', 'Already selected agent: ', 1, 2, 8, [12, concat]),
   literals(agents + 'Update.func6', [
     [0, 8, 1, 2, 'Prepared selection: '],

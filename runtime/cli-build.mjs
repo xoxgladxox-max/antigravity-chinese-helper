@@ -14,7 +14,7 @@ import { collectCliFooterActionDisplayStrings, collectCliNavigationLocalization 
 import { collectCliModelFeatureDisplayStrings, collectCliModelEffortDisplayStrings, collectCliModelVariantDisplayStrings } from './cli-model-literals.mjs';
 import { collectCliPluginDescriptionStrings } from './cli-panel-literals.mjs';
 import { collectCliSubagentStatusDisplayStrings } from './cli-subagent-literals.mjs';
-import { collectCliSkillAndSwarmDescriptionStrings, collectCliSwarmStateDisplayStrings } from './cli-swarm-localization.mjs';
+import { collectCliBuiltinSkillPreviewStrings, collectCliSkillAndSwarmDescriptionStrings, collectCliSwarmStateDisplayStrings } from './cli-swarm-localization.mjs';
 import { collectCliMainContextPatch, applyCliMainContextPatch } from './cli-context.mjs';
 import { collectCliReleaseNotes, inspectCliChangelogStorage } from './cli-release-notes.mjs';
 import { collectCliBtwToolLabels, collectCliPlanModeToolLabels } from './cli-tool-status-profiles.mjs';
@@ -41,6 +41,7 @@ const lookupFeatures = [
   ['子代理状态', collectCliSubagentStatusDisplayStrings, applyCliContentDisplayStrings],
   ['协作群状态', collectCliSwarmStateDisplayStrings, applyCliContentDisplayStrings],
   ['内置技能与协作群说明', collectCliSkillAndSwarmDescriptionStrings, applyCliContentDisplayStrings],
+  ['内置技能预览', collectCliBuiltinSkillPreviewStrings, applyCliContentDisplayStrings],
   ['命令提示', collectCliUnavailableMessageStrings, applyCliContentDisplayStrings],
 ];
 

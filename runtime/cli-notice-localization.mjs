@@ -13,8 +13,9 @@ const branchTarget = (word, pc) => masked(word, 0xfc000000, 0x94000000)
 
 const cli = 'google3/third_party/jetski/cli/';
 const model = cli + 'model/model.';
+const commands = cli + 'commands/commands.';
 const plugins = cli + 'plugins/plugins.';
-const followUp = cli + 'commands/commands.installFollowUpNotice';
+const followUp = commands + 'installFollowUpNotice';
 const signInAction = 'open /plugin, expand %s under Installed, and choose Sign in';
 
 // Keep articles and punctuation scoped to plugin notices. These expressions
@@ -114,6 +115,22 @@ const alertProfiles = [
 
 export const cliNoticeLiteralProfiles = [
   ...alertProfiles,
+  // Match the slash command's terminal output format, leaving its arguments and
+  // similarly worded logging calls untouched.
+  ...[
+    ['(*openCommand).Execute.func4', ['File not found: %s']],
+    ['(*modelCommand).Execute.func2', ['Invalid model %q (available: %s)', 'Invalid model %q', 'Model already set to %s']],
+    ['runPromptOnModel', ['Model already set to %s']],
+    ['(*effortCommand).Execute.func1', ["Effort isn't adjustable for %s.", 'Invalid effort %q (valid: %s)']],
+    ['(*pluginCommand).Execute.func1', ['Unknown subcommand %q. Usage: /plugin <%s>']],
+    ['(*skillsCommand).Execute.func1', ['Unknown subcommand %q.\n%s']],
+    ['(*themeCommand).Execute.func1', ['Unknown color scheme %q (available: %s)']],
+  ].map(([name,formats]) => ({name:commands+name, formats, optional:true})),
+  noticeLiteral(commands+'(*openCommand).Execute.func3',
+    'No workspace active. Please specify absolute path or use /add-dir first.', 2, 3, 8, undefined,
+    [20,manager+'addCommandOutputWith']),
+  noticeLiteral(commands+'(*pluginCommand).Execute.func1', 'Invalid format. ', 1, 2, 8, undefined,
+    [12,'runtime.concatstring2']),
   // The public method delegates to switchToConversation in 1.5.14.
   {name:manager + 'SwitchToConversation', optional:true,
     literals:[[0,8,1,2,'Warning'],[12,20,3,4,'The project associated with this conversation is no longer valid.\nUse /fork to continue in a new project.']],

@@ -174,26 +174,28 @@ const stack = (word, mask = 0xffc003ff) => ({mask, value:word & mask});
 // selection and the original string stored in the session remain native.
 function findDisplaySites(buffer, metadata, specifications) {
   const sites = [], unsupported = [];
-  for (const {name, words, site, pointer = 0, length = pointer + 1, replayFirst = true, count = 1} of specifications) {
+  for (const {name, layouts, count = 1, ...specification} of specifications) {
     const fn = metadata.functions.get(name);
     if (!fn) continue;
     const matches = [];
-    const size = words.length * 4;
-    for (let offset = 0; !metadata.ambiguousFunctions?.has(name) && offset + size <= fn.size; offset += 4) {
-      const at = fn.fileOffset + offset;
-      const rva = fn.rva + offset;
-      if (!words.every((expected, index) => {
-        const word = buffer.readUInt32LE(at + index * 4);
-        if (typeof expected === 'number') return word === expected;
-        if ('mask' in expected) return (word & expected.mask) === expected.value;
-        const callee = metadata.functions.get(expected.callee);
-        return callee && !metadata.ambiguousFunctions?.has(expected.callee) && word >>> 26 === 0x25 &&
-          rva + index * 4 + (word << 6 >> 6) * 4 === callee.rva;
-      })) continue;
-      const delta = site * 4;
-      matches.push({functionName:name, rva:rva+delta, fileOffset:at+delta,
-        word:buffer.readUInt32LE(at+delta), pointerRegister:pointer, lengthRegister:length,
-        replayFirst, contextFileOffset:at, originalContext:Buffer.from(buffer.subarray(at,at+size))});
+    for (const {words, site, pointer = 0, length = pointer + 1, replayFirst = true} of layouts ?? [specification]) {
+      const size = words.length * 4;
+      for (let offset = 0; !metadata.ambiguousFunctions?.has(name) && offset + size <= fn.size; offset += 4) {
+        const at = fn.fileOffset + offset;
+        const rva = fn.rva + offset;
+        if (!words.every((expected, index) => {
+          const word = buffer.readUInt32LE(at + index * 4);
+          if (typeof expected === 'number') return word === expected;
+          if ('mask' in expected) return (word & expected.mask) === expected.value;
+          const callee = metadata.functions.get(expected.callee);
+          return callee && !metadata.ambiguousFunctions?.has(expected.callee) && word >>> 26 === 0x25 &&
+            rva + index * 4 + (word << 6 >> 6) * 4 === callee.rva;
+        })) continue;
+        const delta = site * 4;
+        matches.push({functionName:name, rva:rva+delta, fileOffset:at+delta,
+          word:buffer.readUInt32LE(at+delta), pointerRegister:pointer, lengthRegister:length,
+          replayFirst, contextFileOffset:at, originalContext:Buffer.from(buffer.subarray(at,at+size))});
+      }
     }
     if (matches.length === count) sites.push(...matches);
     else unsupported.push(name);
@@ -255,11 +257,17 @@ const commandDescriptions = [
     words:[0xd63f0020,stack(0x914003fb),stack(0xf9400362),call(model+'truncateToWidth')]},
   {name:model+'HelpModel.renderCommandsTab', site:1, replayFirst:false,
     words:[0xd63f0020,stack(0xf90003e0),stack(0xf90003e1),0xaa0103e2,0xaa0003e1,stack(0x910003e0),call(stringConversion)]},
-  {name:model+'SkillsModel.renderSkillLine', site:1, replayFirst:false,
+  {name:model+'SkillsModel.renderSkillLine', layouts:[
     // Store the translated return before checking the width. The short-text
     // branch reloads this same slot instead of using the converted runes.
-    words:[call(model+'getSkillDescription'),stack(0xf90003e0),stack(0xf90003e1),
+    {site:1, replayFirst:false, words:[call(model+'getSkillDescription'),stack(0xf90003e0),stack(0xf90003e1),
       stack(0xf94003e0),stack(0xf94003e1),call('google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.Width')]},
+    // CLI 1.5.22+ strips ANSI and flattens whitespace before measuring the
+    // description. Replace the stripped copy before it enters strings.Map.
+    {site:2, replayFirst:false, words:[call(model+'getSkillDescription'),
+      call('google3/third_party/golang/github_com/charmbracelet/x/ansi/v/v0/ansi.Strip'),0xaa0103e2,0xaa0003e1,
+      stack(0x90000000,0x9f00001f),stack(0x91000000),call('strings.Map'),call(cli+'render/render.FlattenToLine')]},
+  ]},
   {name:model+'SkillsModel.buildDetailLines', site:6, pointer:3,
     words:[0xa9429003,0x14000003,0xaa1f03e4,0xaa1f03e3,stack(0xb4000004,0xff00001f),
       stack(0x910003fb),stack(0x9140037b),0xa9001363,0x910023e3]},
@@ -281,6 +289,39 @@ export function collectCliSkillAndSwarmDescriptionStrings(buffer, dictionary, me
     [pluginDescription,'cli-ui:'+pluginDescription],
     ...builtinDescriptions,
   ]);
+}
+
+export function collectCliBuiltinSkillPreviewStrings(buffer, dictionary, metadata) {
+  const values = dictionary.strings ?? dictionary;
+  const entries = Object.keys(values).flatMap(key => {
+    const match = /^cli-skill-preview:[^:]+:(.+)$/s.exec(key);
+    return match ? [[match[1],key]] : [];
+  });
+  if (!entries.length) return {sites:[],entries:[]};
+
+  const name = model+'SkillsModel.buildDetailLines';
+  const markdown = {name,site:2,
+    words:[0xaa0903e0,0xaa0203e1,stack(0x914003fb),stack(0xf9400362),stack(0xf94003e3),stack(0xf94003e4),
+      0xaa1f03e6,0xaa1f03e7,0xaa1f03e8,call(cli+'render/render.Markdown')]};
+  const selected = {name,site:1,
+    words:[stack(0x914003fb),stack(0xf9400362),stack(0xb4000002,0xff00001f),0xa9438849]};
+  // Verify the same record layout used by the CLI's own Built-in grouping.
+  const builtin = {name:model+'SkillsModel.groupSkills',site:0,
+    words:[0x39412045,stack(0x36000005,0xfff8001f),0xb24003e3,stack(0x14000000,0xfc000000),
+      stack(0xb4000002,0xff00001f),0xa9409043]};
+  const preview = collectDisplayStrings(buffer,dictionary,metadata,[markdown],entries);
+  if (!preview.sites.length) return preview;
+  const source = findDisplaySites(buffer,metadata,[selected]).sites[0];
+  const group = findDisplaySites(buffer,metadata,[builtin]).sites[0];
+  const site = preview.sites[0];
+  if (!source || !group || buffer.readUInt32LE(source.fileOffset - 4) !== site.word) {
+    return {...preview,sites:[],unsupported:[name]};
+  }
+  // The preview consumes a copy of the Markdown. Keep custom skills and the
+  // original skill record untouched, even if their text matches a built-in.
+  const requireBooleanField = {baseRegister:27,pointerOffset:((source.word >>> 10) & 0xfff) * 8,
+    fieldOffset:(group.word >>> 10) & 0xfff};
+  return {...preview,sites:[{...site,requireBooleanField}]};
 }
 
 export function collectCliSwarmPluginFieldSlots(buffer, metadata, collectGroup, add) {

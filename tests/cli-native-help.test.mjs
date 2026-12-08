@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { localizeCliNativeHelp, nativeCliHelpArgs } from '../runtime/cli-native-help.mjs';
+import { localizeCliNativeHelp, nativeCliHelpArgs, nativeUsageDescriptions } from '../runtime/cli-native-help.mjs';
 
 test('native help routes root, aliases and nested commands through display-only arguments', () => {
   const valueFlags = new Set(['-p', '--model', '--print', '--prompt', '--prompt-interactive']);
@@ -103,4 +103,12 @@ test('machine-readable and ordinary output bypass help translation', () => {
   assert.equal(localizeCliNativeHelp('Error: unknown subcommand: xyz\n'), '错误，未知子命令：xyz\n');
   assert.equal(localizeCliNativeHelp('Error: usage: mcp enable <name>\n'), '错误，用法：mcp enable <name>\n');
   assert.equal(localizeCliNativeHelp('flag: no flags match help pattern "abc"\n'), '找不到与 "abc" 匹配的选项。\n');
+});
+
+test('native usage includes the same quota description as explicit help', () => {
+  const dictionary = {'cli-help:Show account quota usage':'查看账号额度用量'};
+  assert.equal(nativeUsageDescriptions(dictionary).find(entry => entry.original === 'Show account quota usage')?.translated,
+    '查看账号额度用量');
+  assert.equal(localizeCliNativeHelp('Usage: agy\nAvailable subcommands:\n  usage  Show account quota usage\n', dictionary),
+    '用法：agy\n可用子命令：\n  usage  查看账号额度用量\n');
 });

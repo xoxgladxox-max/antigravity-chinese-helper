@@ -5,6 +5,9 @@ const store = 'google3/third_party/jetski/cli/store/store.';
 const detail = 'ArtifactDetailModel.', artifacts = 'ArtifactViewModel.';
 const search = 'CodeSearchModel.RenderHeader', live = 'LiveCodeSearchModel.View';
 const card = '(*btwModel).renderCard';
+const cardFooter = '(*btwModel).footer';
+const noAnswer = '(*btwModel).noAnswerSpec';
+const toolWindow = '(*btwModel).noAnswerToolStepsWindow';
 const toolSummary = store + 'summarizeBtwToolLines';
 const lipgloss = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.';
 const artifactOutput = store + '(*Manager).addCommandOutputWith';
@@ -13,6 +16,18 @@ const formats = (method, ...texts) => ({name:model + method, optional:true, form
 const group = (method, literals, verifiedCalls = []) => ({
   name:model + method, optional:true, resolve:relocateStatusLiteralGroup, literals, verifiedCalls,
 });
+
+function legacyCard(profile) {
+  return {...profile, resolve(buffer,metadata,current) {
+    if (metadata.functions.has(model + noAnswer)) return {...current,formats:undefined,literals:[],verifiedCalls:[]};
+    return current.formats ? current : relocateStatusLiteralGroup(buffer,metadata,current);
+  }};
+}
+
+const cancelBtw = '%s %s... (Enter/Esc to cancel)';
+const thinkingBtw = ' Thinking... (Enter/Esc to cancel)';
+const endedBtw = ' ended unexpectedly without a response';
+const dismissBtw = 'Press Enter/Esc to dismiss';
 
 // All strings belong to a panel's display expression. A repeated phrase is
 // anchored together with its other occurrence so both UI branches are updated.
@@ -72,17 +87,39 @@ export const cliArtifactPanelLiteralProfiles = [
     [0xc4, 0xa4, 5, 5, '←/→ to navigate'], [0x130, 0x110, 6, 6, '/help <reply> to follow up'],
     [0x188, 0x168, 6, 6, 'Enter/Esc to dismiss'],
   ], [[0x1a4, 'strings.Join']]),
-  formats(card, '↑/↓ to scroll (%d-%d of %d)'),
-  {...group(card, [[0, 8, 0, 1, '%s %s... (Enter/Esc to cancel)', 28]]), occurrences:2},
-  group(card, [[0, 8, 3, 4, ' Thinking... (Enter/Esc to cancel)']], [[12, 'runtime.concatstring2']]),
-  group(card, [[0, 8, 5, 6, ' ended unexpectedly without a response']], [[24, 'runtime.concatstring3']]),
-  group(card, [[0, 8, 4, 5, '... (truncated)']]),
-  group(card, [[0, -16, 3, 3, 'Generating']], [[12, 'runtime.convTstring']]),
+  legacyCard(formats(card,'↑/↓ to scroll (%d-%d of %d)')),
+  legacyCard({...group(card, [[0,8,0,1,cancelBtw,28]]), occurrences:2}),
+  legacyCard(group(card, [[0,8,3,4,thinkingBtw]], [[12,'runtime.concatstring2']])),
+  legacyCard(group(card, [[0,8,5,6,endedBtw]], [[24,'runtime.concatstring3']])),
+  legacyCard(group(card, [[0,8,4,5,'... (truncated)']])),
+  legacyCard(group(card, [[0,-16,3,3,'Generating']], [[12,'runtime.convTstring']])),
   group(card, [[0, -16, 1, 2, 'Warning: Markdown rendering failed: ']], [[8, 'runtime.concatstring2']]),
-  group(card, [[0, 8, 1, 2, 'Error: ']], [[12, 'runtime.concatstring2']]),
-  group(card, [[0, -28, 1, 2, 'Error: ']], [[8, 'runtime.concatstring3']]),
-  {...group(card, [[0, 8, 3, 4, 'Press Enter/Esc to dismiss']], [[0x58, lipgloss + 'Style.Render']]),
-    occurrences:2},
+  legacyCard(group(card, [[0,8,1,2,'Error: ']], [[12,'runtime.concatstring2']])),
+  legacyCard(group(card, [[0,-28,1,2,'Error: ']], [[8,'runtime.concatstring3']])),
+  legacyCard({...group(card, [[0,8,3,4,dismissBtw]], [[0x58,lipgloss + 'Style.Render']]), occurrences:2}),
+  // The status and height calculations moved into separate helpers. Apply
+  // the same caption to the output and its measured copy.
+  formats(cardFooter,cancelBtw,'↑/↓ to scroll (%d-%d of %d)'),
+  formats(noAnswer,cancelBtw),
+  group(cardFooter,[[0,8,8,9,'... (truncated)']]),
+  group(cardFooter,[[0,-12,3,3,'Generating']],[[12,'runtime.convTstring']]),
+  group(noAnswer,[[0,8,3,4,thinkingBtw]],[[12,'runtime.concatstring2']]),
+  group(noAnswer,[[0,8,5,6,endedBtw],[16,-12,1,2,'Error: ']],[[24,'runtime.concatstring3']]),
+  group(noAnswer,[[0,8,1,2,'Error: ']],[[12,'runtime.concatstring2']]),
+  ...[
+    [card,{occurrences:2,literals:[[0,-16,7,6,dismissBtw]],guards:[[-12,0x9a8610a5],[8,0x9a8710c6]]}],
+    [card,{literals:[[0,-4,4,3,'Tab to collapse · Press Enter/Esc to dismiss']]}],
+    [card,{literals:[[0,8,1,2,'Tab to collapse — ']],verifiedCalls:[[24,'runtime.concatstring2']]}],
+    ...[card,toolWindow].flatMap(method => [
+      [method,{literals:[[0,-4,0,1,'Tab to expand · Press Enter/Esc to dismiss']]}],
+      [method,{literals:[[0,8,1,2,'Tab to expand — ']],verifiedCalls:[[method === card ? 28 : 24,'runtime.concatstring2']]}],
+    ]),
+    [toolWindow,{literals:[[0,-12,4,4,dismissBtw]],guards:[[-8,0x9a841061],[8,0x9a841060]],verifiedCalls:[[16,model + 'wrappedHeight']]}],
+  ].map(([method,profile]) => ({name:model + method, optional:true,
+    resolve:(buffer,metadata,current) => metadata.functions.has(model + noAnswer)
+      ? relocateStatusLiteralGroup(buffer,metadata,current) : {...current,literals:[],guards:[],verifiedCalls:[]},
+    ...profile,
+  })),
   {name:store + 'formatBtwToolStep', optional:true, resolve:relocateStatusLiteralGroup,
     guards:[[-8, 0x9a810081], [8, 0x9a800084]], literals:[[0, -12, 4, 4, 'tool', undefined, 'cli-btw:']]},
   {name:toolSummary, optional:true, formats:[': %d failed', 'Called %d %s (%s)']},

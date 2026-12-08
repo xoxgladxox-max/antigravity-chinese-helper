@@ -839,6 +839,7 @@ test('标题副本只冷启动一次，保留调试参数并忽略已停用的�
   assert.equal(f.count('launch'), 1);
   const {options} = f.events.find(event => event.type === 'launch');
   assert.equal(options.helperBackendPath, titleBackendPath);
+  assert.equal(options.appBundlePath, appPath);
   assert.deepEqual([...options.appArgs], ['--remote-debugging-port=0']);
   const saved = JSON.parse(f.files.get(receiptPath));
   assert.equal(saved.purpose, 'titles');

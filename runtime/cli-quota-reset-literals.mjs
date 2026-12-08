@@ -19,6 +19,8 @@ const resetNoun = (pointer, length, pr, lr, text) => [pointer, length, pr, lr, t
 export const cliQuotaResetLiteralProfiles = [
   display(usage + 'handleBankedResetClaimResult', [[0x134,0x13c,0,1,'%s refilled to 100%% (%s)',0x14c]]),
   display(usage + 'usageHints', [[0x180,0x188,3,4,'Confirm reset'], [0x1a0,0x1a8,3,4,'Cancel']]),
+  ...[[banked,12],[card,16]].map(([owner,consumer]) =>
+    display(owner, [[0,8,1,2,'! Could not claim reset: ']], [[consumer,'runtime.concatstring2']])),
 
   {...display(banked, [
     resetNoun(0x7cc,0x7c0,2,1,'reset'), resetNoun(0x7d4,0x7c4,3,2,'resets'),
@@ -30,9 +32,8 @@ export const cliQuotaResetLiteralProfiles = [
     [0xe40,0xe48,1,2,'Confirm reset? Refills '],
     [0xe54,0xe5c,5,6,' to 100%'],
   ], [[0xe60,concat]]),
-  display(banked, [[0x1074,0x107c,0,1,'Uses 1 of %d banked %s (%s). Weekly schedule unchanged.',0x1090]]),
+  {name:banked, optional:true, formats:['Uses 1 of %d banked %s (%s). Weekly schedule unchanged.','[r] Reset %s now']},
   display(banked, [[0x11c4,0x11cc,1,2,'[y] Reset now'], [0x1250,0x1258,1,2,'[n] Cancel']]),
-  display(banked, [[0x14d8,0x14e0,0,1,'[r] Reset %s now',0x14f0]]),
 
   display(card, [[0x7b8,0x7c0,0,1,'Refills %s to 100%%',0x7d0]]),
   display(card, [

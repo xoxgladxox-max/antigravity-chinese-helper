@@ -71,7 +71,9 @@
     button:hover, button[aria-expanded="true"] { background:var(--secondary,rgba(128,128,128,.15)); color:var(--foreground,#e8e8eb); }
     button:focus-visible { outline:1px solid var(--foreground,#e8e8eb); outline-offset:2px; }
     slot, .native-fallback { grid-area:1/1; }
-    .native-fallback { display:block; width:20px; height:20px; border:2px solid var(--muted-foreground,#7d8795); border-radius:50%; opacity:.35; }
+    .native-fallback { display:block; width:20px; height:20px; pointer-events:none; }
+    .ring-track { fill:none; stroke:var(--muted-foreground,#7d8795); stroke-width:2; opacity:.25; }
+    .ring-arc { fill:none; stroke-width:2; stroke-linecap:round; transition:stroke-dashoffset .2s ease, stroke .2s ease; }
     .percentage { position:absolute; inset:0; z-index:3; display:grid; place-items:center; font:600 6.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:-.35px; font-variant-numeric:tabular-nums; pointer-events:none; }
     ${tooltipStyles}
     dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:5px 14px; margin:0; }
@@ -255,7 +257,20 @@
     mount.style.cssText = 'display:block;width:20px;height:20px;pointer-events:none;';
     host.appendChild(mount);
     const slot = document.createElement('slot'); slot.name = mount.slot;
-    const fallback = document.createElement('span'); fallback.className = 'native-fallback'; fallback.hidden = Boolean(native);
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const createSvg = tag => typeof document.createElementNS === 'function' ? document.createElementNS(svgNs, tag) : document.createElement(tag);
+    const fallback = createSvg('svg');
+    fallback.setAttribute('class', 'native-fallback');
+    fallback.setAttribute('viewBox', '0 0 20 20');
+    fallback.setAttribute('aria-hidden', 'true');
+    fallback.hidden = Boolean(native);
+    const track = createSvg('circle');
+    track.setAttribute('class', 'ring-track'); track.setAttribute('cx', '10'); track.setAttribute('cy', '10'); track.setAttribute('r', '8');
+    const arc = createSvg('circle');
+    arc.setAttribute('class', 'ring-arc'); arc.setAttribute('cx', '10'); arc.setAttribute('cy', '10'); arc.setAttribute('r', '8');
+    arc.setAttribute('transform', 'rotate(-90 10 10)');
+    arc.setAttribute('stroke-dasharray', '50.265'); arc.setAttribute('stroke-dashoffset', '50.265');
+    fallback.append(track, arc);
     const percentage = document.createElement('span'); percentage.className = 'percentage'; percentage.textContent = '—';
     button.append(slot, fallback, percentage); item.appendChild(button);
     shadow.appendChild(item);
@@ -279,7 +294,7 @@
     }
     panel.append(heading, details); tooltip.appendChild(panel); item.appendChild(tooltip);
     const root = native ? native.ReactDOM.createRoot(mount) : null;
-    const ring = {key, item, button, percentage, tooltip, panel, values, root, usePopover,
+    const ring = {key, item, button, arc, percentage, tooltip, panel, values, root, usePopover,
       lastFraction:Symbol('initial'), open:false, hovered:false, focused:false, pinned:false, openListeners:[]};
     rings.push(ring);
     bindTooltip(ring);
@@ -302,13 +317,25 @@
     });
     listen(ring.button, 'keydown', event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation(); });
   }
+  function fallbackRingColor(key, fraction) {
+    if (fraction === null) return 'transparent';
+    if (key === 'context') return fraction >= .9 ? '#ef4444' : fraction >= .75 ? '#eab308' : '#22c55e';
+    return fraction <= .1 ? '#ef4444' : fraction <= .25 ? '#eab308' : '#22c55e';
+  }
   function renderFraction(ring, fraction) {
-    writeText(ring.percentage, native ? fractionText(fraction) : '—');
+    writeText(ring.percentage, fractionText(fraction));
     if (ring.lastFraction === fraction) return;
     ring.lastFraction = fraction;
-    if (ring.root) ring.root.render(native.React.createElement(ring.key === 'context' ? ContextNativeRing : native.component, {
-      remainingFraction:fraction ?? undefined, disabled:false, className:'w-full h-full',
-    }));
+    if (ring.root) {
+      ring.root.render(native.React.createElement(ring.key === 'context' ? ContextNativeRing : native.component, {
+        remainingFraction:fraction ?? undefined, disabled:false, className:'w-full h-full',
+      }));
+    } else if (ring.arc) {
+      const circumference = 2 * Math.PI * 8;
+      const offset = fraction === null ? circumference : circumference * (1 - clampFraction(fraction));
+      writeAttribute(ring.arc, 'stroke-dashoffset', offset.toFixed(3));
+      writeAttribute(ring.arc, 'stroke', fallbackRingColor(ring.key, fraction));
+    }
   }
 
   const context = createRing('context', '上下文用量', [
@@ -2925,6 +2952,7 @@
     commands: '命令',
     Rejected: '已拒绝',
     Canceled: '已取消',
+    Interrupted: '已中断',
     Searching: '正在搜索',
     Searched: '已搜索',
     Reading: '正在读取',
@@ -3126,6 +3154,11 @@
     return [...text.matchAll(/(\d+(?:\.\d+)?)([hms])/g)]
       .map(([,value,unit]) => value+' '+label('timer-unit:'+unit,units[unit])).join(' ');
   }
+  const elapsedEntry = nativeFunctions.find(({source}) => ['Math.floor(','/3600','%=60','}h ${','}m ${']
+    .every(marker => source.includes(marker)));
+  if (elapsedEntry) install(elapsedEntry.key,elapsedEntry.original,function elapsedDuration(...args) {
+    return timerDuration(Reflect.apply(elapsedEntry.original,this,args));
+  },'tool-group-elapsed');
   function timerTitle(info) {
     if (info?.icon !== 'timer' || info?.aggregationKey !== 'timers') return null;
     const parts = info.titleParts ?? [];
@@ -3683,10 +3716,20 @@
     'logs/transcript.jsonl':['Transcript','conversation-log:Transcript','对话记录'],
     'logs/transcript_full.jsonl':['Transcript Full','conversation-log:Transcript Full','完整对话记录'],
     'logs/media':['Media','Media','媒体'],
+    'logs/chunks':['Chunks','conversation-log:Chunks','日志分片'],
+    'logs/chunks/transcript':['Transcript','conversation-log:Transcript','对话记录'],
+    'logs/chunks/transcript_full':['Transcript Full','conversation-log:Transcript Full','完整对话记录'],
     'file_diffs.txt':['File Diffs','conversation-log:File Diffs','文件差异'],
     messages:['Messages','conversation-log:Messages','消息记录'],
+    'messages/read.json':['Read','conversation-messages:Read','已读消息'],
+    'messages/undelivered':['Undelivered','conversation-messages:Undelivered','未送达消息'],
     subagents:['Subagents','Subagents','子智能体'],
-    terminals:['Terminals','Terminals','终端']
+    terminals:['Terminals','Terminals','终端'],
+    swarm:['Swarm','swarm-ui:Swarm','协作群'],
+    'swarm/swarm.json':['Swarm','swarm-ui:Swarm','协作群'],
+    'swarm/plan.json':['Plan','swarm-ui:Plan','协作计划'],
+    'swarm/board.jsonl':['Board','swarm-ui:Board','留言板'],
+    'swarm/members.json':['Members','swarm-ui:Members','成员']
   };
   if (fileChipEntry && fileKindEntry) {
     const uriParameter = fileChipEntry.source.match(new RegExp(`\\bfileUri\\s*:\\s*(${identifier})`))?.[1];
@@ -3702,8 +3745,8 @@
     try { normalize = normalizeKey && readBinding(normalizeKey); } catch { /* Keep a changed native chip intact. */ }
     const React = reactFor(fileChipEntry.source);
     let fileChipOriginal = fileChipEntry.original;
-    // This classic-global owner selects its missing-name fallback before it
-    // shares a node with real conversation names, including the same word.
+    // The native owner selects the missing-name fallback before it shares a
+    // node with real conversation names, including the same word.
     if (fileChipEntry.source.includes('??"Conversation"') && fileChipEntry.source.split('"Conversation"').length === 2) {
       try {
         fileChipOriginal = localizeLiterals(fileChipEntry,['Conversation'],[],text => label(text,'对话')) ?? fileChipOriginal;
@@ -3713,20 +3756,40 @@
       let next = props;
       if (props && props.contentOverride == null && props.contentCustomizer == null) {
         const uri = normalize(props.fileUri);
-        const file = fileKindEntry.original(uri,props.artifactsDir ?? '_');
+        const artifactsDir = props.artifactsDir ?? '_';
+        const file = fileKindEntry.original(uri,artifactsDir);
         const kind = file.kind;
-        const relativePath = /\/\.system_generated\/([^?#]+)(?:[?#]|$)/.exec(uri)?.[1];
-        const resource = kind === 5 && own(conversationResources,relativePath) ? conversationResources[relativePath] : null;
+        const systemResource = /(\/\.system_generated)\/([^?#]+)(?:[?#]|$)/.exec(uri);
+        const relativePath = systemResource?.[2].replace(/\/$/,'');
+        const pdf = kind === 5 && /^logs\/media\/step_(\d+)_media_(\d+)\.pdf$/.exec(relativePath);
+        const resource = kind === 5 && own(conversationResources,relativePath) ? conversationResources[relativePath]
+          : pdf ? [`Step ${pdf[1]} Media ${pdf[2]}`,'conversation-step:PDF attachment','步骤 {step} · PDF 附件 {attachment}'] : null;
         const section = kind === 2 ? ['Overview','Overview','概览'] : kind === 3 ? ['Sections','Sections','分区'] :
           resource && file.displayName === resource[0] ? resource : null;
+        // Native classifies step files as ordinary files. Verify the enclosing
+        // system directory and let the chip render its own line range.
+        const stepName = relativePath === 'steps' ? 'steps'
+          : /^steps\/\d+\/output\.txt$/.test(relativePath) ? 'output.txt' : null;
+        const systemStep = kind === 0 && stepName &&
+          fileKindEntry.original(uri.slice(0,systemResource.index+systemResource[1].length),
+            artifactsDir.endsWith('/') ? artifactsDir : artifactsDir+'/').kind === 5;
         if (kind === 8) next = {...props,contentOverride:label('Task Log','任务日志')};
+        else if (systemStep) next = {...props,contentCustomizer(content) {
+          const display = label('conversation-step:'+stepName,stepName === 'steps' ? '步骤' : '步骤输出');
+          if (content === stepName) return display;
+          const children = content?.props?.children;
+          return React.isValidElement(content) && content.type === 'span' && Array.isArray(children) && children[0] === stepName
+            ? React.cloneElement(content,{children:[display,...children.slice(1)]}) : content;
+        }};
         else if (section) next = {...props,contentCustomizer(content) {
           const children = content?.props?.children, suffix = children?.[1], tail = suffix?.props?.children, text = tail?.[1];
           const [original,key,fallback] = section;
           if (!React.isValidElement(content) || content.type !== 'span' || !Array.isArray(children) ||
             !React.isValidElement(suffix) || suffix.type !== React.Fragment || !Array.isArray(tail) ||
             !React.isValidElement(text) || text.type !== 'span' || text.props.children !== original) return content;
-          const localized = React.cloneElement(text,{children:label(key,fallback)});
+          const display = label(key,fallback);
+          const localized = React.cloneElement(text,{children:pdf
+            ? display.replace(/\{step\}/g,pdf[1]).replace(/\{attachment\}/g,pdf[2]) : display});
           return React.cloneElement(content,{children:children.map((child,index) => index === 1
             ? React.cloneElement(suffix,{children:tail.map((child,index) => index === 1 ? localized : child)}) : child)});
         }};
@@ -3884,9 +3947,13 @@
     'Requesting your permission in Terminal:':'终端操作需要你的许可：',
     'Requesting your permission to execute JavaScript:':'执行 JavaScript 需要你的许可：',
     'Requesting your permission to open URL:':'打开网址需要你的许可：',
+    'Requesting your permission to open site:':'访问网站需要你的许可：',
+    'Requesting your permission to download from:':'从以下地址下载需要你的许可：',
     'The agent has questions for you:':'智能体有几个问题需要你回答：',
     'The agent has a question for you:':'智能体有一个问题需要你回答：',
     'Requesting your permission:':'需要你的许可：',
+    'Confirm sensitive action':'确认敏感操作',
+    'Computer app access':'应用访问权限',
     'Action requires your attention':'有操作需要你处理'
   };
   const osNotificationPrefixes = {
@@ -3894,6 +3961,65 @@
     'Requesting your permission to execute JavaScript:':['Code: ','代码：'],
     'Requesting your permission to open URL:':['URL: ','URL：']
   };
+  const reviewBeforeContinuing = 'Open to review and confirm before the agent continues.';
+  const osNotificationBodies = {
+    'Action requires your attention':['The agent is waiting for your input.','智能体正在等待你输入。'],
+    'Confirm sensitive action':[reviewBeforeContinuing,'请打开会话查看并确认，智能体才能继续。'],
+    'Computer app access':[reviewBeforeContinuing,'请打开会话查看并确认，智能体才能继续。']
+  };
+  function osQuestionNotice(step) {
+    if (step?.case !== 'askQuestion') return null;
+    const questions = step.value?.questions;
+    if (questions?.[0]?.question) return null;
+    return (questions?.length ?? 0) > 1
+      ? {title:'The agent has questions for you:',body:'Click to respond to the questions.',
+        key:'os-notification:questions-fallback',fallback:'点击回答这些问题。'}
+      : {title:'The agent has a question for you:',body:'Click to respond to the question.',
+        key:'os-notification:question-fallback',fallback:'点击回答这个问题。'};
+  }
+  function localizeOSRequest(notification,question) {
+    const {title,body} = notification;
+    if (!own(osNotificationTitles,title)) return notification;
+    const next = {...notification,title:label(title,osNotificationTitles[title])};
+    const prefix = osNotificationPrefixes[title], fixedBody = osNotificationBodies[title];
+    if (prefix && typeof body === 'string' && body.startsWith(prefix[0]))
+      next.body = label(prefix[0].trimEnd(),prefix[1])+body.slice(prefix[0].length);
+    else if (fixedBody && body === fixedBody[0])
+      next.body = label(...fixedBody);
+    else if (question && title === question.title && body === question.body)
+      next.body = label(question.key,question.fallback);
+    return next;
+  }
+  const nativeRequestNoticeEntry = nativeFunctions.find(({source}) =>
+    ['.stepIndex','workspaceUri:','type:"request_action"','Command: ','Confirm sensitive action'].every(marker => source.includes(marker)));
+  if (nativeRequestNoticeEntry) {
+    // The modern builder owns the display fields. Its ID can refer to the
+    // subagent that asked, while payload.cascadeId opens the parent conversation.
+    const normalizeName = nativeRequestNoticeEntry.source.match(new RegExp(
+      `\\b${identifier}=(${identifier})\\(${identifier}\\)\\.step\\b`))?.[1];
+    let normalizeStep;
+    try { normalizeStep = normalizeName && readBinding(normalizeName); }
+    catch { /* The native question body remains verbatim. */ }
+    install(nativeRequestNoticeEntry.key,nativeRequestNoticeEntry.original,function nativeRequestNotice(record,...args) {
+      const notification = Reflect.apply(nativeRequestNoticeEntry.original,this,[record,...args]);
+      if (!notification) return notification;
+      const question = typeof normalizeStep === 'function' && record?.step &&
+        /^Click to respond to the questions?\.$/.test(notification.body)
+        ? osQuestionNotice(normalizeStep(record.step)?.step) : null;
+      return localizeOSRequest(notification,question);
+    },'native-os-request-notice',nativeRequestNoticeEntry.owner ?? window);
+  }
+  const approvalInboxEntry = nativeFunctions.find(({source}) =>
+    ['waitingSteps[0]','canInlineApprove:','Sensitive action confirmation','Computer app access','Open to review and confirm']
+      .every(marker => source.includes(marker)));
+  if (approvalInboxEntry) install(approvalInboxEntry.key,approvalInboxEntry.original,function nativeApprovalInbox(...args) {
+    const result = Reflect.apply(approvalInboxEntry.original,this,args);
+    if (result?.detail !== 'Open to review and confirm') return result;
+    const title = result.label === 'Sensitive action confirmation' ? '待确认敏感操作'
+      : result.label === 'Computer app access' ? osNotificationTitles[result.label] : null;
+    return title ? {...result,label:label(result.label,title),detail:label(result.detail,'打开会话查看并确认')} : result;
+  },'native-inbox-approval-notice',approvalInboxEntry.owner ?? window);
+
   let osQuestionSource = null;
   const notificationMiddlewareEntry = nativeFunctions.find(entry => entry.source.includes('`agent-finished-${') &&
     entry.source.includes('"Click to respond to the questions."') && entry.source.includes('.stepIndex.toString()+'));
@@ -3913,16 +4039,8 @@
         const nativeStep = record?.step?.step;
         const step = nativeStep && normalizeNotificationStep(nativeStep)?.step;
         const stepIndex = record?.step?.stepIndex;
-        const questions = step?.case === 'askQuestion' ? step.value.questions : null;
-        const missing = step?.case === 'askQuestion' && !questions?.[0]?.question;
-        const plural = (questions?.length ?? 0) > 1;
-        osQuestionSource = missing && Number.isInteger(stepIndex) && stepIndex >= 0 ? {
-          stepIndex,
-          title:plural ? 'The agent has questions for you:' : 'The agent has a question for you:',
-          body:plural ? 'Click to respond to the questions.' : 'Click to respond to the question.',
-          key:plural ? 'os-notification:questions-fallback' : 'os-notification:question-fallback',
-          fallback:plural ? '点击回答这些问题。' : '点击回答这个问题。'
-        } : null;
+        const question = osQuestionNotice(step);
+        osQuestionSource = question && Number.isInteger(stepIndex) && stepIndex >= 0 ? {...question,stepIndex} : null;
         try { return Reflect.apply(onRequest,this,[record,...args]); }
         finally { osQuestionSource = previous; }
       };
@@ -3951,16 +4069,9 @@
           if (body === 'Agent finished') next = {...next,body:label(body,'智能体已完成')};
           else if (typeof body === 'string' && body.startsWith('Agent finished: '))
             next = {...next,body:label('Agent finished:','智能体已完成：')+body.slice('Agent finished: '.length)};
-        } else if (request && own(osNotificationTitles,notification.title)) {
-          next = {...next,title:label(notification.title,osNotificationTitles[notification.title])};
-          const prefix = osNotificationPrefixes[notification.title];
-          if (prefix && typeof notification.body === 'string' && notification.body.startsWith(prefix[0]))
-            next.body = label(prefix[0].trimEnd(),prefix[1])+notification.body.slice(prefix[0].length);
-          else if (notification.title === 'Action requires your attention' && notification.body === 'The agent is waiting for your input.')
-            next.body = label(notification.body,'智能体正在等待你输入。');
-          else if (osQuestionSource && id === `${osQuestionSource.stepIndex}${cascadeId}` &&
-            notification.title === osQuestionSource.title && notification.body === osQuestionSource.body)
-            next.body = label(osQuestionSource.key,osQuestionSource.fallback);
+        } else if (request) {
+          const question = osQuestionSource && id === `${osQuestionSource.stepIndex}${cascadeId}` ? osQuestionSource : null;
+          next = localizeOSRequest(notification,question);
         }
       }
       return Reflect.apply(original,this,[next,...args]);
@@ -4323,19 +4434,323 @@
   ui('billing-choice', ["role:\"radiogroup\"","Billing model"], [], {ariaLabels:{"Billing model":"计费模式"}});
   ui('license-choice', ["role:\"radiogroup\"","Available licenses"], [], {ariaLabels:{"Available licenses":"可用许可证"}});
   ui('workspace-folder-suggestions', ["Workspace URI query parameter","Workspace folder suggestions"], [], {ariaLabels:{"Workspace folder suggestions":"工作区文件夹建议"}});
-  ui('voice-volume', ["Voice volume","type:\"range\""], [], {ariaLabels:{"Voice volume":"语音音量"}});
+  for (const [name,fallback] of [['Voice volume','语音音量'],['Chime volume','提示音音量']])
+    ui(name,['type:"range"',name],[],{ariaLabels:{[name]:fallback},elementProperties:['rightElement']});
+  ui('remote-control-qr-label',['QrCode: failed to encode value','moduleRounding','ariaLabel:'],[],{
+    result(value,props,React) {
+      return value?.type === 'svg' && value.props['aria-label'] === 'Remote Control link'
+        ? React.cloneElement(value,{'aria-label':label('Remote Control link','远程控制链接')}) : value;
+    }
+  });
+  ui('dictation-language-list', ['dictation-languages-popover','Available dictation languages'], [], {
+    ariaLabels:{'Available dictation languages':'可用的听写语言'}
+  });
+  ui('orchestrator-model-selection', ['Orchestrator model selection','Default uses server-managed routing'], [], {
+    ariaLabels:{'Orchestrator model selection':'选择编排模型'}
+  });
+  const computerAppPolicyLabels = {Ask:'询问',Always:'始终允许',Never:'禁止'};
+  ui('computer-app-permission-row', ['computer-app-policy-select-','Permission for '], [
+    seq([C,' · ',C],(c,node) => {
+      if (node.props.className !== 'block truncate' || typeof c[2] !== 'string') return c;
+      if (c[2] === 'Never used') return [c[0],' · ',label(c[2],'从未使用')];
+      const lastUsed = /^Last used (.+)$/.exec(c[2]);
+      return lastUsed ? [c[0],' · ',`上次使用 ${lastUsed[1]}`] : c;
+    })
+  ],{
+    elementProperties:['label','description','rightElement'],
+    text(node) {
+      const {children,'data-testid':id} = node.props;
+      return id?.startsWith('computer-app-policy-') && typeof children === 'string' && own(computerAppPolicyLabels,children)
+        ? label(`computer-app-policy:${children}`,computerAppPolicyLabels[children]) : null;
+    },
+    element(node,{app},React) {
+      if (!app) return node;
+      if (node.type === 'span' && node.props.className === 'truncate' && node.props.children === app.name)
+        return React.cloneElement(node,{'data-ch-keep':true});
+      if (node.props['data-testid'] !== `computer-app-policy-select-${app.bundleId}`) return node;
+      return React.cloneElement(node,{'aria-label':`“${app.name}”的操作权限`});
+    }
+  });
   ui('ssh-hidden-hosts', ["Hidden hosts","1 hidden host"], [], {ariaLabels:{"Hidden hosts":"隐藏的主机"}});
   ui('browser-step-list', ["Browser steps","browser-subagent-step"], [], {ariaLabels:{"Browser steps":"浏览器操作步骤"}});
   ui('response-actions', ["Response actions","hideDiffViews:"], [], {ariaLabels:{"Response actions":"回复操作"}});
   ui('stop-transcription', ["Stop transcription","Transcribing audio"], [], {ariaLabels:{"Stop transcription":"停止转写"}});
-  ui('card-deck-steps', ["Previous card","Next card","card-deck-counter"], [], {ariaLabels:{"Previous card":"上一张卡片","Next card":"下一张卡片"}});
+  ui('step-plan-chip', ['"step-plan-chip"',' steps','Hide','Show'], [], {
+    element(node,props,React) {
+      if (node.props['data-testid'] !== 'step-plan-chip') return node;
+      const children = node.props.children;
+      const counts = children?.[1];
+      if (!React.isValidElement(counts) || counts.type !== 'span' || typeof counts.props.children !== 'string') return node;
+      const source = counts.props.children;
+      const text = source.split(' · ').map(part => part
+        .replace(/^(\d+)\/(\d+) steps$/, '已完成 $1/$2 步')
+        .replace(/^(\d+) failed$/, '$1 步失败')
+        .replace(/^(\d+) skipped$/, '已跳过 $1 步')).join(' · ');
+      const action = node.props['aria-expanded'] ? 'Hide' : 'Show';
+      const next = {children:[children[0],React.cloneElement(counts,{children:text})]};
+      if (node.props['aria-label'] === `${source}. ${action} plan`)
+        next['aria-label'] = (text ? text+'。' : '') + (action === 'Show' ? '显示计划' : '收起计划');
+      return React.cloneElement(node,next);
+    }
+  });
+  ui('step-plan', ['"step-plan"',' steps done'], [], {
+    element(node,props,React) {
+      const aria = node.props['aria-label'];
+      const match = node.type === 'ol' && typeof aria === 'string' && /^Plan, (\d+) of (\d+) steps done$/.exec(aria);
+      return match ? React.cloneElement(node,{'aria-label':`计划，已完成 ${match[1]}/${match[2]} 步`}) : node;
+    }
+  });
+  ui('step-plan-item', ['"step-plan-item"','"data-status"'], [], {
+    element(node,props,React) {
+      if (node.props['data-testid'] !== 'step-plan-item') return node;
+      const [icon,title,status] = node.props.children;
+      const source = status?.props?.children;
+      const labels = {'Not started':'尚未开始','In progress':'进行中',Done:'完成',Skipped:'已跳过',Failed:'失败'};
+      return React.isValidElement(status) && own(labels,source)
+        ? React.cloneElement(node,{children:[icon,title,React.cloneElement(status,{children:label(source,labels[source])})]}) : node;
+    }
+  });
+  ui('progress-updates-collapsible', ['"progress-updates-collapsible"','headerText:'], [], {
+    element(node,props,React) {
+      if (node.props.dataTestId !== 'progress-updates-collapsible') return node;
+      const trigger = node.props.trigger, source = trigger?.props?.children;
+      const match = typeof source === 'string' && /^(?:(Worked for .+) · )?(\d+) updates?$/.exec(source);
+      if (!match) return node;
+      const duration = match[1] && (options.translate?.(match[1]) ?? match[1]);
+      const text = (duration ? duration+' · ' : '') + `${match[2]} 条更新`;
+      const next = {trigger:React.cloneElement(trigger,{children:text})};
+      if (node.props['aria-label'] === source) next['aria-label'] = text;
+      return React.cloneElement(node,next);
+    }
+  });
+  const ephemeralToolStatusMarkers = ['"ephemeral-tool-status"','.focus||"Working"','"Waiting for your approval"'];
+  ui('ephemeral-tool-status', ephemeralToolStatusMarkers);
+  ui('load-older-messages', ['hasOlderMessages:','"Load older messages"','"load-more-status-pill"'], [
+    seq([C,C],(children,node) => {
+      const text = node.type === 'button' && typeof children[1] === 'string' && options.translate?.(children[1]);
+      return text ? [children[0],text] : children;
+    })
+  ],{
+    text(node) {
+      return node.type === 'span' && typeof node.props.children === 'string'
+        ? options.translate?.(node.props.children) ?? null : null;
+    },
+    element(node,props,React) {
+      const aria = node.props['aria-label'];
+      const match = node.type === 'button' && typeof aria === 'string' && /^(.+), showing (\d+) of (\d+)$/.exec(aria);
+      if (!match) return node;
+      const status = options.translate?.(match[1]);
+      return status ? React.cloneElement(node,{'aria-label':`${status}，已显示 ${match[2]}/${match[3]}`}) : node;
+    }
+  });
+  ui('card-deck-steps', ["Previous card","Next card","card-deck-counter"], [
+    seq([C,C,' of ',C],(children,node,props,React) => {
+      const [prefix,current,,total] = children;
+      if (node.props['data-testid'] !== 'card-deck-counter' || prefix?.props?.children !== 'Card ') return children;
+      return [React.cloneElement(prefix,{children:'第 '}),current,' 张，共 ',total,' 张'];
+    })
+  ], {ariaLabels:{"Previous card":"上一张卡片","Next card":"下一张卡片"}});
+  ui('coordinator-icon-and-color', ['coordinator-icon-picker','coordinator-icon-option-','coordinator-color-option-'], [], {
+    ariaLabels:{Icon:'图标',Color:'颜色',Robot:'机器人',Tree:'树状图',Hub:'中心节点',Sliders:'滑块',
+      'Terminal window':'终端窗口','Command prompt':'命令提示符',Code:'代码',Sparkles:'星光',Wrench:'扳手',
+      Shield:'盾牌',Speedometer:'速度表',Gauge:'仪表盘',Eye:'眼睛',Flask:'烧瓶',Radar:'雷达',Bot:'机器人助手',
+      Blue:'蓝色',Purple:'紫色',Teal:'青色',Green:'绿色',Amber:'琥珀色',Orange:'橙色',Red:'红色',Indigo:'靛蓝色'}
+  });
   ui('plugin-suggestion-dismiss', ["Dismiss suggestion","suggested-action-dismiss-"], [], {ariaLabels:{"Dismiss suggestion":"关闭建议"}});
   ui('automation-schedule-picker', ["When it runs","When something happens"], [], {ariaLabels:{"When it runs":"运行时机"}});
   ui('cel-indexed-helpers', ["Indexed CEL helper functions","trigger-cel-optional-section"], [], {ariaLabels:{"Indexed CEL helper functions":"已索引的 CEL 辅助函数"}});
   ui('agent-filter-toolbar', ["Filter agents","data-agy-agent-filter"], [], {ariaLabels:{"Filter agents":"筛选智能体"}});
-  ui('computer-permissions-instructions', ['computer-permissions-card','to open macOS Privacy & Security.'], [
-    seq(['Click ',C,' to open macOS Privacy & Security.'],c => ['点击“',c[1],'”以打开 macOS 的“隐私与安全性”。'])
-  ]);
+  ui('computer-permissions-instructions', ['computer-permissions-card'], [
+    seq(['Click ',C,' to open macOS Privacy & Security.'],c => ['点击“',c[1],'”以打开 macOS 的“隐私与安全性”。']),
+    seq(['In System Settings, turn on ',C,". If it isn't in the list, drag it in from the small window next to System Settings."],
+      c => ['在“系统设置”中开启 ',c[1],'。如果列表里找不到它，请从“系统设置”旁边的小窗口将它拖入列表。']),
+    seq(['In System Settings, click ',C,', choose',' ',C,', then turn it on.'],
+      c => ['在“系统设置”中点击 ',c[1],'，选择 ',c[4],' 并开启权限。']),
+    seq([' ','Already on? Select ',C,', click ',C,', then',' ',C],
+      c => [' 如果已经开启，请选中 ',c[2],'，点击 ',c[4],'，然后',c[7] === 'drag it back in from the small window.' ? '从小窗口将它重新拖入列表。' : c[7]]),
+    seq(['click ',C,' and add it again.'],c => ['点击 ',c[1],' 重新添加。'])
+  ],{
+    text(node) {
+      if (node.props.role !== 'status' || typeof node.props.children !== 'string') return null;
+      const match = /^(.+) needs (Accessibility|Screen Recording|both) to use your computer\.$/.exec(node.props.children);
+      if (!match) return null;
+      const permission = {Accessibility:'辅助功能', 'Screen Recording':'屏幕录制', both:'辅助功能和屏幕录制'};
+      return `${match[1] === 'The app' ? '此应用' : match[1]} 需要${permission[match[2]]}权限才能操作你的电脑。`;
+    }
+  });
+  ui('computer-permissions-row',['computer-permissions-badge-','computer-permissions-open-'],[],{
+    labels:{'Allowed ✓':'已允许 ✓','Waiting…':'等待中…'},
+    ariaLabels:{'Open Accessibility settings':'打开辅助功能设置','Open Screen Recording settings':'打开屏幕录制设置',
+      'Reopen Accessibility settings':'重新打开辅助功能设置','Reopen Screen Recording settings':'重新打开屏幕录制设置',
+      'Accessibility settings':'辅助功能设置','Screen Recording settings':'屏幕录制设置'}
+  });
+  ui('computer-app-policy-identity-check', ['Checking app identity','min-h-5'], [], {
+    labels:{'Checking app identity…':'正在验证应用身份…'}
+  });
+  ui('computer-app-policy-identity-failure', ['App identity check is taking longer than expected','Could not verify app identity'], [], {
+    labels:{'App identity check is taking longer than expected':'验证应用身份的时间超出预期','Could not verify app identity':'无法验证应用身份'}
+  });
+  ui('computer-app-policy-verification', ['computer-app-policy-retry','Allow stays disabled'], [], {
+    text(node,{loadingTimedOut,hostAppName,message,onRetry}) {
+      const {'data-testid':id,children} = node.props;
+      if (id === 'computer-app-policy-retry' && children === 'Retry') return label('Retry','重试');
+      // Only localize the verification line. A separately supplied note can
+      // contain the same text as any fixed control or message.
+      if (node.type !== 'span' || id !== (message ? undefined : 'computer-app-policy-message')) return null;
+      const host = hostAppName || 'the host';
+      const [source,key,copy] = loadingTimedOut
+        ? [`Allow stays disabled until ${host} verifies this app. You can wait, retry, or deny.`,
+          'computer-app-policy:verification-pending','{host} 验证此应用前，“允许”按钮暂不可用。你可以等待、重试或拒绝。']
+        : onRetry
+          ? [`Couldn’t verify this app with ${host}. Allow stays disabled — retry or deny.`,
+            'computer-app-policy:verification-retry','{host} 无法验证此应用。“允许”按钮暂不可用，请重试或拒绝。']
+          : [`Couldn’t verify this app with ${host}. Allow stays disabled — deny this request.`,
+            'computer-app-policy:verification-deny','{host} 无法验证此应用。“允许”按钮暂不可用，请拒绝此请求。'];
+      return children === source ? label(key,copy).replace('{host}',() => hostAppName || label('computer-app-policy:host','主机')) : null;
+    },
+    result(node,props,React) {
+      return node?.type === 'div' ? React.cloneElement(node,{'data-ch-keep':true}) : node;
+    }
+  });
+  ui('computer-app-policy-notice', ['computer-app-policy-message',"Always isn't offered for "], [
+    seq(["Always isn't offered for ",C,': it can reach your messages, files or the web.'],c =>
+      label('computer-app-policy:never-always','“{app}”可访问你的消息、文件或网页，因此无法设为“始终允许”。').replace('{app}',() => c[1]))
+  ],{
+    result(node,props,React) {
+      return node?.type === 'div' ? React.cloneElement(node,{'data-ch-keep':true}) : node;
+    }
+  });
+  const computerPolicyReasons = {
+    'Checking app identity…':'正在验证应用身份…',
+    'Could not verify app identity':'无法验证应用身份',
+    'Waiting for app identity verification':'正在等待应用身份验证',
+    'Saving your choice':'正在保存你的选择',
+    'Available in a moment':'稍后可用',
+    'Choice already saved':'已保存你的选择'
+  };
+  function computerPolicyReason(text) {
+    if (own(computerPolicyReasons,text)) return label(text,computerPolicyReasons[text]);
+    const host = typeof text === 'string' && /^Already saved in ([\s\S]+)$/.exec(text)?.[1];
+    return host ? label('computer-app-policy:saved-in','已在 {host} 中保存').replace('{host}',() => host) : text;
+  }
+  const computerPolicyChoices = nativeFunctions.find(({source}) =>
+    ['canAlways','(still asks before deleting or sending)','Never allow ','onChoose:'].every(marker => source.includes(marker)));
+  if (computerPolicyChoices) install(computerPolicyChoices.key,computerPolicyChoices.original,function nativeComputerPolicyChoices(props,...args) {
+    const choices = Reflect.apply(computerPolicyChoices.original,this,[props,...args]);
+    const app = props.consent?.name || props.appKey || '';
+    return choices.map(choice => {
+      let text = choice.label;
+      if (choice.id === 'computer-app-policy-always' && choice.label === `Always allow ${app} (still asks before deleting or sending)`)
+        text = label('computer-app-policy:always-option','始终允许“{app}”（删除或发送前仍会询问）').replace('{app}',() => app);
+      if (choice.id === 'computer-app-policy-never' && choice.label === `Never allow ${app}`)
+        text = label('computer-app-policy:never-option','禁止操作“{app}”').replace('{app}',() => app);
+      const reason = computerPolicyReason(choice.disabledReason);
+      return text === choice.label && reason === choice.disabledReason ? choice : {...choice,label:text,disabledReason:reason};
+    });
+  },'native-computer-app-policy-choices',computerPolicyChoices.owner ?? window);
+  const computerPolicyErrorLabels = {
+    'Take a moment to read the request, then choose again.':'请先阅读请求，再做选择。',
+    'Click the button in this window to choose.':'请在此窗口点击按钮做出选择。',
+    "Always isn't available for this app. Allow it for this task or conversation instead.":'此应用无法设为“始终允许”。可以仅允许此任务或此对话使用它。',
+    'This app is blocked for computer use.':'此应用禁止通过电脑操作功能访问。',
+    "Couldn't save this choice. Choose an option below instead.":'无法保存此选择。请选择下方的选项。'
+  };
+  const computerPolicyErrorEntry = nativeFunctions.find(({source}) =>
+    ['too_soon','cannot_always','This app is blocked for computer use.'].every(marker => source.includes(marker)));
+  if (computerPolicyErrorEntry) install(computerPolicyErrorEntry.key,computerPolicyErrorEntry.original,function nativeComputerPolicyError(reason,hostName,...args) {
+    const text = Reflect.apply(computerPolicyErrorEntry.original,this,[reason,hostName,...args]);
+    if (own(computerPolicyErrorLabels,text)) return label(text,computerPolicyErrorLabels[text]);
+    const host = hostName?.trim();
+    return host && text === `${host} couldn't save this choice. Choose an option below instead.`
+      ? label('computer-app-policy:could-not-save','{host} 无法保存此选择。请选择下方的选项。').replace('{host}',() => host) : text;
+  },'native-computer-app-policy-error',computerPolicyErrorEntry.owner ?? window);
+  ui('computer-app-policy-display', ['getAppConsent','computer-app-policy','selectionResetKey:'], [], {
+    objectProperties:['header'],
+    text(node) {
+      const {children,className} = node.props;
+      if (node.type !== 'span' || (className !== 'shrink-0 text-secondary-foreground' &&
+        className !== 'shrink-0 font-medium text-warning')) return null;
+      const host = typeof children === 'string' && /^· verified by ([\s\S]+)$/.exec(children)?.[1];
+      if (host) return label('desktop-template:· verified by {name}','· 已由 {name} 验证').replace('{name}',() => host);
+      return children === '· verified' ? label(children,'· 已验证') :
+        children === '· identity not verified' ? label(children,'· 身份未经验证') : null;
+    },
+    result(value) {
+      if (!value) return value;
+      const reason = computerPolicyReason(value.regularOptionsDisabledReason);
+      const committed = value.committedExtraOption;
+      const committedReason = computerPolicyReason(committed?.reason);
+      return reason === value.regularOptionsDisabledReason && committedReason === committed?.reason ? value :
+        {...value,regularOptionsDisabledReason:reason,
+          ...(committedReason !== committed?.reason ? {committedExtraOption:{...committed,reason:committedReason}} : {})};
+    }
+  });
+  const computerConfirmationButtons = {
+    'computer-confirmation-approve':['Approve','批准'],
+    'computer-confirmation-take-over':['Take over myself','由我接管'],
+    'computer-confirmation-deny':['Deny & Stop','拒绝并停止']
+  };
+  const computerConfirmationMessages = {
+    'Loading what the agent wants to do…':'正在加载智能体请求的操作…',
+    'This request is no longer available.':'此请求已失效。',
+    'Approve isn’t available: type this yourself.':'此操作无法批准，请自行输入。',
+    'Approve isn’t available for this action.':'此操作无法批准。',
+    'Approve isn’t available: there is no screenshot of the target.':'缺少操作目标的截图，无法批准。'
+  };
+  ui('computer-sensitive-confirmation', ['computer-confirmation-card','Agent\'s description (not verified)','confirmParkedOp'], [
+    seq(['Confirm before the agent continues',C],c => [label(c[0],'确认后，智能体才能继续'),c[1]]),
+    seq(["You're in control — the agent has stopped. Finish in",' ',C,', then message the agent if you want it to continue.'],c =>
+      ['智能体已停止，由你接管。请在 ',c[2] === 'the app' ? '应用' : c[2],' 中完成操作。如需让智能体继续，请向它发送消息。']),
+    seq([C,' ','Open ',C,' to approve or take over.'],c => {
+      const action = typeof c[0] === 'string' && /^Allow ([\s\S]+)\?$/.exec(c[0]);
+      if (!action && c[0] !== 'A sensitive action is waiting.') return c;
+      const prompt = action ? `允许${action[1]}？` : label(c[0],'有一项敏感操作待确认。');
+      return [prompt,'请打开 ',c[3] === 'the app' ? '应用' : c[3] ?? '应用',' 批准或接管。'];
+    })
+  ],{
+    text(node) {
+      const {children:text,'data-testid':id,className} = node.props;
+      const button = computerConfirmationButtons[id];
+      if (button && text === button[0]) return label(text,button[1]);
+      if (node.type !== 'div' || typeof text !== 'string') return null;
+      if (className === 'font-medium' && text === "Agent's description (not verified)")
+        return label(text,'智能体提供的说明（未经验证）');
+      if (id || className) return null;
+      return own(computerConfirmationMessages,text) ? label(text,computerConfirmationMessages[text]) : null;
+    },
+    result(node,props,React) {
+      // The card also contains the exact device receipt and agent-supplied text.
+      return node?.props?.['data-testid'] === 'computer-confirmation-card' ? React.cloneElement(node,{'data-ch-keep':true}) : node;
+    }
+  });
+  const computerReceiptFields = {
+    Action:'操作',App:'应用',Window:'窗口',Element:'界面元素','Text to type':'要输入的文字','Text to send':'要发送的文字',To:'收件人',Site:'网站'
+  };
+  const computerReceiptActions = {Delete:'删除',Send:'发送',Purchase:'购买',Share:'分享','Sign in':'登录','Sensitive action':'敏感操作'};
+  ui('computer-sensitive-receipt',['computer-confirmation-crop','hostAppName:','Text to send'],[],{
+    element(node,props,React) {
+      const {label:field,value,children,alt,'data-testid':id} = node.props;
+      if (id === 'computer-confirmation-crop' && typeof alt === 'string') {
+        const {element,appName} = props.receipt;
+        const target = [element.role,element.label ? `“${element.label}”` : ''].filter(Boolean).join(' ');
+        return React.cloneElement(node,{alt:`${appName || '应用'}中${target || '操作目标'}的截图`});
+      }
+      if (typeof node.type !== 'string' && own(computerReceiptFields,field)) {
+        const action = field === 'Action' && typeof value === 'string' && /^([^·]+) · ([\s\S]*)$/.exec(value);
+        let display = value;
+        if (action && own(computerReceiptActions,action[1]))
+          display = `${label(action[1],computerReceiptActions[action[1]])} · ${action[2]}`;
+        if (field === 'To' && props.receipt.recipient === null && value === 'not available') display = '未知';
+        return React.cloneElement(node,{label:label(`computer-confirmation:${field}`,computerReceiptFields[field]),value:display});
+      }
+      if (node.type === 'div' && node.props.className === 'font-medium') {
+        const origin = props.hostAppName;
+        if (origin && children === `Verified by ${origin}`) return React.cloneElement(node,{children:`已由 ${origin} 验证`});
+        if (children === 'Verified') return React.cloneElement(node,{children:label(children,'已验证')});
+      }
+      return node;
+    }
+  });
   ui('terminal-password-instructions', ['terminal-password-prompt-blocked','terminal-allow-non-corp-password'], [
     seq(['For corp passwords (such as ',C,' or',' ',C,'), use an external SSH session',C,'. For non-corp passwords or SSH passphrases, allow the next prompt and re-run your command.'],c =>
       ['如需输入公司密码（例如执行 ',c[1],' 或 ',c[4],' 时），请使用单独的 SSH 会话',c[6],'。如需输入其他密码或 SSH 密钥口令，请允许下一次提示，然后重新运行命令。']),
@@ -4364,19 +4779,30 @@
       return preserveDisplayText(node,label('Reads','读取')+' '+automationSourceList(names,suffix !== ''),React);
     }
   });
+  function automationRunSentence(schedule,project,model,conversation,React) {
+    const projectLink = React.isValidElement(project) && project.props.children?.[3];
+    const preserveName = link => React.cloneElement(link,{children:React.createElement('span',{'data-ch-keep':true},link.props.children)});
+    return [schedule,'在本机',projectLink && ['的 ',preserveName(projectLink),' 中'],
+      model && ['使用 ',preserveName(model),' '],'运行',
+      conversation && ['，',React.cloneElement(conversation,{
+        label:label('Change conversation','更改对话模式'),children:label('Same conversation','继续同一对话')
+      })],'。'];
+  }
   ui('automation-details-settings', ['"automation-settings"','"automation-schedule-value"','"automation-next-run"'], [
-    seq(['Runs',' ',C,C,' ','with',' ',C,' ','on this computer.'],(c,node,props,React) => {
-      const project = c[3];
-      const link = React.isValidElement(project) && project.props.children?.[3];
-      return [c[2],'在本机',link ? React.cloneElement(project,{children:['的 ',link,' 中']}) : null,'使用 ',c[7],' 运行。'];
-    }),
+    seq(['Runs',' ',C,C,' ','with',' ',C,' ','on this computer.'],(c,node,props,React) =>
+      automationRunSentence(c[2],c[3],c[7],null,React)),
+    seq(['Runs',' ',C,C,C,' ','on this computer',C,'.'],(c,node,props,React) =>
+      automationRunSentence(c[2],c[3],c[4]?.props?.children?.[3],c[7]?.props?.children?.[2],React)),
     seq([C,' Pick a model to change it.'],c => [c[0],'请选择其他模型。'])
   ],{
     labels:{'No upcoming run.':'暂无后续运行。','Paused. Resume it to schedule the next run.':'已暂停。恢复后将安排下次运行。'},
     element(node,props,React) {
       const {testId,value} = node.props;
-      if (testId === 'automation-model-value' && typeof value === 'string' && value.endsWith(' · This computer'))
-        return React.cloneElement(node,{value:value.slice(0,-'This computer'.length)+label('This computer','本机')});
+      if (testId === 'automation-model-value' && typeof value === 'string') {
+        const match = /^([\s\S]+) · This computer( · Same conversation)?$/.exec(value);
+        if (match) return React.cloneElement(node,{value:match[1]+' · '+label('This computer','本机')+
+          (match[2] ? ' · '+label('Same conversation','继续同一对话') : '')});
+      }
       if (node.props.icon === 'article' && node.props.label === 'Reads' && typeof value === 'string') {
         const names = value.replace(/, read-only$/,'');
         return React.cloneElement(node,{label:label('Reads','读取'),value:automationSourceList(names,names !== value)});
@@ -4592,22 +5018,35 @@
     }
   });
 
-  const quotaWindowEntry = nativeFunctions.find(entry => entry.source.includes('.window.trim().toLowerCase()') &&
-    /`\$\{[^}]+\} limit`/.test(entry.source));
+  const quotaWindowEntry = nativeFunctions.find(({source}) =>
+    (source.includes('.window.trim().toLowerCase()') && /`\$\{[^}]+\} limit`/.test(source)) ||
+    (['.window)', '.kind==="timed"', '"Daily limit"', '"Weekly limit"', '.displayName'].every(marker => source.includes(marker)) &&
+      /`\$\{\w+\.amount\}\$\{\w+\.unit\} limit`/.test(source)));
   if (quotaWindowEntry) install(quotaWindowEntry.key,quotaWindowEntry.original,function nativeQuotaWindow(bucket,...args) {
     const text = Reflect.apply(quotaWindowEntry.original,this,[bucket,...args]);
     const period = bucket.window.trim().toLowerCase();
     if (period === 'daily' && text === 'Daily limit') return label(text,'每日额度');
     if (period === 'weekly' && text === 'Weekly limit') return label(text,'每周额度');
     const interval = /^(\d+)([smhd])$/.exec(period);
-    if (!interval || text !== `${period} limit`) return text;
+    if (!interval) return text;
+    const [, rawCount, unit] = interval;
+    const count = text === `${period} limit` ? rawCount : String(Number(rawCount));
+    if (text !== `${count}${unit} limit`) return text;
     const units = {s:'秒',m:'分钟',h:'小时',d:'天'};
-    return label(`quota-window:${interval[2]}`,`{count} ${units[interval[2]]}额度`).replace('{count}',() => interval[1]);
+    return label(`quota-window:${unit}`,`{count} ${units[unit]}额度`).replace('{count}',() => count);
   },'native-quota-window',quotaWindowEntry.owner ?? window);
   ui('quota-bucket-remaining',['remainingFraction','nested:','% left'],[
     seq([C,'% left'],(children,node) => node.type === 'span' && typeof children[0] === 'number'
       ? [label('quota-remaining:prefix','剩余 '),children[0],'%'] : children)
-  ]);
+  ],{
+    text(node) {
+      const {children,className} = node.props;
+      if (node.type !== 'span' || className !== 'col-span-2 truncate text-muted-foreground' || typeof children !== 'string') return null;
+      const match = /^(.*), resets in ((?:<)?\d+[dhm](?: \d+[hm])?)$/.exec(children);
+      const reset = match && options.translate?.('Resets in '+match[2]);
+      return reset ? `${match[1]}，${reset}` : null;
+    }
+  });
 
   const effortLabels = {low:['Low','低'],medium:['Medium','中'],high:['High','高'],xhigh:['Extra','超高'],max:['Max','最高']};
   const effortKeysByDisplay = new Map([
@@ -5135,7 +5574,7 @@
       const [,action,role] = parts;
       const title = action === 'Message from'
         ? label('Message from {agent}','来自 {agent} 的消息').replace('{agent}',() => role)
-        : (action === 'Interrupted' ? label(action,'已中断') : fixed(action))+' '+role;
+        : fixed(action)+' '+role;
       return React.cloneElement(node,{title,children:title});
     }
   });
@@ -5505,6 +5944,12 @@
     text(node) {
       return node.type === 'button' && node.props.children === 'Open System Browser'
         ? label('Open System Browser','打开系统浏览器') : null;
+    },
+    element(node,{url},React) {
+      if (node.type !== 'button' || typeof url !== 'string' ||
+        node.props['aria-label'] !== `Open URL in system browser: ${url}`) return node;
+      const text = label('browser-open-external:Open URL in system browser: {url}','在系统浏览器中打开网址：{url}');
+      return React.cloneElement(node,{'aria-label':text.replace('{url}',() => url)});
     }
   });
   ui('browser-js-permission', ['Agent needs permission to execute JavaScript'], [
@@ -5838,6 +6283,22 @@
       if (node.props.disabledOptionIds instanceof Map) next.disabledOptionIds = new Map([...node.props.disabledOptionIds].map(([id,text]) =>
         [id,permissionDisplay('disabled-option',text,context)]));
       return React.cloneElement(node,next);
+    }
+  });
+  ui('plugin-grant-copy', ['plugin-grant-card',' can now ','Manage permissions'], [
+    seq([C,' can now ',C],(c,node) => node.type === 'span' && node.props.className === 'text-sm text-foreground'
+      ? label('plugin-grant:can-now','“{plugin}”现在可以执行以下操作：{action}')
+        .replace(/\{(plugin|action)\}/g,(_,key) => key === 'plugin' ? c[0] : c[2]) : c),
+    seq([C,C,C],(c,node) => {
+      if (node.type !== 'span' || node.props.className !== 'text-xs text-muted-foreground') return c;
+      const scopes = {'Allowed in this conversation':'已在此对话中允许','Always allowed in this project':'已在此项目中始终允许',
+        'Always allowed':'已设为始终允许'};
+      return own(scopes,c[0]) ? [label(c[0],scopes[c[0]]),c[1],c[2]] : c;
+    })
+  ],{
+    labels:{'Manage permissions':'管理权限'},
+    result(node,props,React) {
+      return node?.props?.['data-testid'] === 'plugin-grant-card' ? React.cloneElement(node,{'data-ch-keep':true}) : node;
     }
   });
   ui('command-input-actions', ['promptText:','handleUserInteraction:','Reject','Accept'], [], {
@@ -6363,6 +6824,17 @@
       if (search) install(agentSearchEntry.key,agentSearchEntry.original,search,'native-ui-builtin-agent-search',agentSearchEntry.owner ?? window);
     }
   }
+  const subagentApprovalLabels = {'Waiting to confirm a sensitive action':'等待确认敏感操作',
+    'Waiting for computer app access approval':'等待批准应用访问权限','Needs your approval':'等待你批准'};
+  const subagentApprovalEntry = nativeFunctions.find(({source}) =>
+    ['Waiting to confirm a sensitive action','Waiting for computer app access approval','Wants to run: '].every(marker => source.includes(marker)));
+  if (subagentApprovalEntry) install(subagentApprovalEntry.key,subagentApprovalEntry.original,function nativeSubagentApproval(...args) {
+    const text = Reflect.apply(subagentApprovalEntry.original,this,args);
+    if (own(subagentApprovalLabels,text)) return label(text,subagentApprovalLabels[text]);
+    const prefix = 'Wants to run: ';
+    return typeof text === 'string' && text.startsWith(prefix)
+      ? label('subagent-approval:action','请求执行：{action}').replace('{action}',() => text.slice(prefix.length)) : text;
+  },'native-subagent-approval',subagentApprovalEntry.owner ?? window);
   ui('subagent-member-card-type',['coordinator-worker-card','coordinator-card-title','VIEW_SUBAGENT_FROM_CHAT'],[],{
     element(node,props,React) {
       if (props.title?.trim() && props.title.toLowerCase() !== 'self') return node;
@@ -6422,22 +6894,84 @@
   ui('notebook-path-fallback', ['Unknown Notebook'], [], {
     labels:{'Unknown Notebook':'未知笔记本'},elementProperties:['title','content']
   });
-  ui('artifact-card-actions', ['artifact-card','proceed-button','Open Preview'], [
-    seq(['Proceed',C],c => [label('Proceed','继续'),c[1]])
+  ui('artifact-viewer-unavailable', ['Error: No artifact URI provided in URL parameters.','Error: Artifacts from '], [
+    seq(['Error: Artifacts from ',['remote','cloud'],' conversations are not available here.'], c => {
+      const text = c.join('');
+      return label(text,text);
+    })
+  ]);
+  const artifactOpenLabels = {
+    Open:'打开',
+    'Open Preview':'打开预览',
+    'Open in Preview':'在预览中打开',
+    'Open in Side Panel':'在侧边栏中打开',
+    'Open in Built-in Browser':'在内置浏览器中打开',
+    'Open in External Browser':'在外部浏览器中打开',
+    'Open in New Tab':'在新标签页中打开',
+    'Open in New Window':'在新窗口中打开'
+  };
+  const artifactOpenLabel = text => typeof text === 'string' && own(artifactOpenLabels,text)
+    ? label(text,artifactOpenLabels[text]) : text;
+  function artifactOpenAria(value, original, localized) {
+    return typeof original === 'string' && typeof value === 'string' && value.startsWith(original+' ')
+      ? localized+value.slice(original.length) : value;
+  }
+  function artifactSplitAction(node, props, React) {
+    const {mainContent, mainAriaLabel, actions, onMainClick} = node.props;
+    if (!Array.isArray(actions) || typeof onMainClick !== 'function') return node;
+    const content = artifactOpenLabel(mainContent);
+    const aria = artifactOpenAria(mainAriaLabel,mainContent,content);
+    const items = actions.map(action => {
+      const text = artifactOpenLabel(action.label);
+      return text === action.label ? action : {...action,label:text};
+    });
+    return content !== mainContent || aria !== mainAriaLabel || items.some((item,index) => item !== actions[index])
+      ? React.cloneElement(node,{mainContent:content,mainAriaLabel:aria,actions:items}) : node;
+  }
+  ui('artifact-card-actions', ['artifact-card','proceed-button'], [
+    seq(['Proceed',C],(c,node) => node.props.className === 'proceed-button'
+      ? [label('Proceed','继续'),c[1]] : c)
   ], {
     text(node) {
+      if (node.props.className === 'proceed-button' && node.props.children === 'Proceed') return label('Proceed','继续');
       return typeof node.type !== 'string' && node.props.variant === 'secondary' && node.props.size === 'sm' && node.props.children === 'Open'
-        ? label('Open','打开') : null;
+        ? artifactOpenLabel('Open') : null;
     },
     element(node, props, React) {
-      const text = node.props.mainContent;
-      return Array.isArray(node.props.actions) && typeof node.props.onMainClick === 'function' && ['Open Preview','Open'].includes(text)
-        ? React.cloneElement(node,{mainContent:label(text,text === 'Open Preview' ? '打开预览' : '打开')}) : node;
+      const {children,variant,size,'aria-label':aria} = node.props;
+      if (typeof node.type !== 'string' && variant === 'secondary' && size === 'sm' && children === artifactOpenLabel('Open')) {
+        const text = artifactOpenAria(aria,'Open',children);
+        if (text !== aria) return React.cloneElement(node,{'aria-label':text});
+      }
+      return artifactSplitAction(node,props,React);
+    }
+  });
+  ui('artifact-card-url-actions', ['artifact-card-url-split-button','mainAriaLabel:','openInPreviewLabel'], [], {
+    element:artifactSplitAction
+  });
+  ui('artifact-split-button-caret', ['More actions','caretClassName','onMainAuxClick'], [], {
+    element(node,props,React) {
+      const {'data-testid':id,'aria-label':aria} = node.props;
+      return node.type === 'button' && aria === 'More actions' &&
+        (id === 'artifact-card-url-split-button-caret' || id === 'artifact-card-split-button-caret')
+        ? React.cloneElement(node,{'aria-label':label('More actions','更多操作')}) : node;
+    }
+  });
+  ui('revert-preview-file-diff', ['group/file-summary','View Diff for','openReadonlyDiff:'], [], {
+    element(node,props,React) {
+      const {variant,size,'aria-label':aria} = node.props;
+      const prefix = 'View Diff for ';
+      if (typeof node.type === 'string' || variant !== 'ghost' || size !== 'xs' ||
+        typeof aria !== 'string' || !aria.startsWith(prefix)) return node;
+      const text = label('artifact-review:View Diff for {file}','查看 {file} 的差异');
+      return React.cloneElement(node,{'aria-label':text.replace('{file}',() => aria.slice(prefix.length))});
     }
   });
   ui('review-comments', ['Submit comment','Review '], [
     seq(['Submit comment',['','s']], () => label('Submit comments','提交评论')),
-    seq(['Review ',C,' comment',['','s']], c => ['查看 ',c[1],' 条评论'])
+    seq(['Review ',C,' comment',['','s']], c => ['查看 ',c[1],' 条评论']),
+    seq(['Proceed',C],(c,node) => node.type === 'span' && node.props.className === 'flex items-center gap-1 whitespace-nowrap'
+      ? [label('Proceed','继续'),c[1]] : c)
   ],{
     text(node) {
       const text = 'Failed to submit comment. Please try again.';
@@ -6519,6 +7053,32 @@
   ]);
   ui('question-pagination', ['Previous question','Next question'], [seq([C,' of ',C],c => [c[0],' / ',c[2]])]);
   ui('turn-pagination', ['conversation-navigator-card',' of '], [seq([C,' of ',C],c => [c[0],' / ',c[2]])]);
+  ui('native-context-usage', ['context-usage-panel','% used','tokens'], [
+    seq([C,'% used'],c => ['已用 ',c[0],'%']),
+    seq([C,' of',' ',C,' tokens'],c => [c[0],' / ',c[3],' Token'])
+  ],{
+    labels:{
+      'Context Window':'上下文窗口',
+      'Compacted since the last response; counts update after the next one.':'上次回答后已压缩上下文，下次回答后会更新用量。'
+    },
+    element(node,props,React) {
+      const legends = {'Instructions and tools':'指令和工具',Conversation:'对话',Free:'可用'};
+      if (typeof node.type !== 'string' && own(legends,node.props.label) && typeof node.props.tokens === 'number')
+        return React.cloneElement(node,{label:label(node.props.label,legends[node.props.label])});
+      const aria = node.props['aria-label'];
+      if (node.props.role === 'img' && aria === `${props.percent}% of the context window used`)
+        return React.cloneElement(node,{'aria-label':`上下文窗口已用 ${props.percent}%`});
+      return node;
+    }
+  });
+  ui('native-context-indicator', ['context-usage-indicator','Context window about','compacted since the last response'], [],{
+    element(node,props,React) {
+      if (node.props['data-testid'] !== 'context-usage-indicator') return node;
+      const match = /^Context window (about )?(\d+)% full(?:, compacted since the last response)?$/.exec(node.props['aria-label']);
+      return match ? React.cloneElement(node,{'aria-label':match[1]
+        ? `上次回答后已压缩上下文，目前约用 ${match[2]}%` : `上下文窗口已用 ${match[2]}%`}) : node;
+    }
+  });
   ui('more-items', ['fastpick-show-more:',' more...'], [seq(['Show ',C,' more...'],c => ['再显示 ',c[1],' 项…'])]);
   ui('all-conversations', ['Conversation History','See all ('], [counted('See all (','查看全部（')]);
   ui('hover-card-items', ['hover-card-show-submitted-items','Show more ('], [
@@ -6529,6 +7089,41 @@
     seq([C,' page',['','s']],c => [c[0],' 页']),seq(['Active Browser page',['','s'],':'],() => '当前浏览器页面：')
   ], {objectProperties:['view']});
   ui('overriding-projects', ['Modified in',' projects'], [seq([C,' projects'],c => [c[0],' 个项目'])]);
+  ui('offline-project-header', ['project-header-container','project-header','offline:','Offline'], [
+    seq([C,C,C],(c,node,{item,offline},React) => {
+      if (!offline || node.type !== 'span' || node.props.className !== 'truncate' || c[0] !== item?.label) return c;
+      const suffix = c[2], localized = ' · '+label('Offline','离线');
+      if (suffix === ' · Offline') return [c[0],c[1],localized];
+      return React.isValidElement(suffix) && suffix.type === 'span' && suffix.props.children === ' · Offline'
+        ? [c[0],c[1],React.cloneElement(suffix,{children:localized})] : c;
+    })
+  ],{
+    element(node,{item,machine,offline},React) {
+      const source = [item?.label,machine?.label,'Offline'].filter(Boolean);
+      return offline && node.props['data-testid'] === 'project-header' && typeof item?.label === 'string' &&
+        node.props['aria-label'] === source.join(', ')
+        ? React.cloneElement(node,{'aria-label':[...source.slice(0,-1),label('Offline','离线')].join(', ')}) : node;
+    }
+  });
+  ui('sidebar-agent-hover-status', ['sidebar-agent-hover-card-status','sidebar-agent-hover-card-description'], [
+    seq([C,' waiting'],(c,node) => node.type === 'span' && node.props.className === 'text-muted-foreground tabular-nums'
+      ? label('sidebar-agent-hover:waiting','{count} 项待处理').replace('{count}',() => String(c[0])) : c)
+  ],{
+    element(node,props,React) {
+      const {children,className} = node.props;
+      if (node.type !== 'span' || className !== 'inline-flex items-center gap-1.5 text-foreground' || !Array.isArray(children)) return node;
+      const [dot,value] = children;
+      const source = value?.props?.children;
+      const labels = {Working:'工作中',Stalled:'已停滞',Failed:'失败',Idle:'空闲',Active:'已启用',Provisioning:'正在配置',
+        Updating:'正在更新',Stopped:'已停止',Disabled:'已禁用','Needs attention':'等待处理'};
+      return React.isValidElement(value) && own(labels,source)
+        ? React.cloneElement(node,{children:[dot,React.cloneElement(value,
+          {children:label(source === 'Stalled' ? 'sidebar-agent-hover:stalled' : source,labels[source])})]}) : node;
+    },
+    result(node,props,React) {
+      return node?.props?.['data-testid'] === 'sidebar-agent-hover-card' ? React.cloneElement(node,{'data-ch-keep':true}) : node;
+    }
+  });
   function preserveDisplayText(node,children,React) {
     return children === node.props.children ? node : React.cloneElement(node,{children,'data-ch-keep':true});
   }
@@ -6545,6 +7140,18 @@
       return text === title ? node : React.cloneElement(node,{title:text,children:text});
     }
   });
+  ui('cloud-account-data-delete',['delete-all-user-data-button','confirm-delete-all-user-data'],[
+    seq(['This permanently deletes all of your ',C,
+      ' conversations, projects, scheduled tasks, connected plugins and settings, and stops any running ',C,
+      ". It can't be undone. Data in the desktop app and your Google account are not affected, and you can keep using ",C,' afterwards.'], c => {
+      const names = {'Cloud Agents':'云端智能体','Remote Agents':'远程智能体'};
+      if (typeof c[1] !== 'string' || c[1] !== c[5] || c[3] !== c[1].toLowerCase()) return c;
+      const name = label(c[1],own(names,c[1]) ? names[c[1]] : c[1]);
+      return label('account-data-delete:body',
+        '这会永久删除你在{service}中的所有对话、项目、定时任务、已连接插件和设置，并停止所有正在运行的{service}。此操作无法撤销。桌面应用和 Google 账号中的数据不受影响，之后仍可继续使用{service}。'
+      ).replaceAll('{service}',() => name);
+    })
+  ]);
   ui('remote-message-search', ['agent-remote-session-search-input','agent-remote-session-search-empty','agent-remote-session-search-older-banner'], [
     seq(['Searching ',C,' loaded',' ',['message','messages'],' — older history available'],c =>
       ['正在搜索已加载的 ',c[1],' 条消息，可加载更早的记录'])
@@ -6568,10 +7175,147 @@
       return node;
     }
   });
+  ui('remote-message-retry', ['session-message-retry','session-delivery-chip','Retrying'], [], {
+    text(node) {
+      const {children,'data-testid':id} = node.props;
+      if (id !== 'session-message-retry') return null;
+      if (children === 'Retrying…') return label(children,'正在重试…');
+      return children === 'Retry' ? label(children,'重试') : null;
+    }
+  });
+  const credentialFormTitles = {
+    'Replace environment variable: ':'替换环境变量：{name}', 'Replace secret: ':'替换密钥：{name}',
+    'Add environment variable: ':'添加环境变量：{name}', 'Add network secret: ':'添加网络密钥：{name}'
+  };
+  const credentialAuthLabels = {Bearer:'Bearer 令牌', Basic:'基本身份验证', Query:'查询参数'};
+  function credentialTitle(node,titles,React) {
+    const title = node.props.title;
+    if (typeof title !== 'string') return node;
+    const prefix = Object.keys(titles).find(key => title.startsWith(key));
+    if (!prefix) return node;
+    const display = label(`credential-dialog:${prefix}{name}`,titles[prefix]).replace('{name}',() => title.slice(prefix.length));
+    return React.cloneElement(node,{title:React.createElement('span',{'data-ch-keep':true},display)});
+  }
+  ui('credential-form',['"credential-modal"','credential-location-option-','credential-secret-input'],[],{
+    text(node) {
+      const {children:text,'data-testid':id} = node.props;
+      if (node.type === 'label' && node.props.htmlFor === 'cred-raw-val' && text === 'Value')
+        return label('credential-form:Value','变量值');
+      return typeof text === 'string' && id?.startsWith('credential-location-option-') && own(credentialAuthLabels,text)
+        ? label(`credential-auth:${text}`,credentialAuthLabels[text]) : null;
+    },
+    element(node,props,React) {
+      if (node.props.children?.props?.['data-testid'] === 'credential-modal') return credentialTitle(node,credentialFormTitles,React);
+      const {children:text,'data-testid':id} = node.props;
+      if (id?.startsWith('credential-scope-option-') && typeof text === 'string' && text.startsWith('Project: '))
+        return preserveDisplayText(node,label('credential-scope:Project: {name}','项目：{name}').replace('{name}',() => text.slice(9)),React);
+      return node;
+    }
+  });
+  const credentialDelete = seq(['Are you sure you want to delete',' ',C,'?',' ',C],c => ['确定删除“',c[2],'”？',label(c[5],c[5])]);
+  const credentialDescription = 'Saved securely. Secret values are hidden after saving.';
+  const credentialConfigureTitles = {'Configure ':'配置 {name}'};
+  for (const [id,markers] of [
+    ['credential-list',['environment-network-secrets-section','delete-credential-modal']],
+    ['credential-card',['chat-credential-card','chat-credential-card-action']]
+  ]) ui(id,markers,[],{
+    elementProperties:id === 'credential-list' ? ['label','rightElement'] : [],
+    text(node) {
+      const text = node.props.children;
+      if (node.props['data-testid'] === 'chat-credential-card-action' && typeof text === 'string') return label(text,text);
+      return null;
+    },
+    element(node,props,React) {
+      if (node.props.description === credentialDescription) return credentialTitle(node,credentialConfigureTitles,React);
+      const {children,'data-testid':testId,'aria-label':aria,label:rowLabel} = node.props;
+      if (testId === 'delete-credential-modal' && children?.[0]?.type === 'div') {
+        const detail = children[0];
+        const translated = preserveDisplayText(detail,credentialDelete(detail.props.children,detail,props,React),React);
+        if (translated !== detail) return React.cloneElement(node,{children:[translated,...children.slice(1)]});
+      }
+      if (testId === 'credential-auth-pill' && children === 'Env var')
+        return React.cloneElement(node,{children:label('credential-auth:Env var','环境变量')});
+      if (testId === 'credential-plugin-pill' && typeof children === 'string' && children.startsWith('Plugin: '))
+        return preserveDisplayText(node,label('credential-plugin:Plugin: {name}','插件：{name}').replace('{name}',() => children.slice(8)),React);
+      if (testId?.startsWith('credential-row-') && React.isValidElement(rowLabel) && Array.isArray(rowLabel.props.children)) {
+        const [name,...pills] = rowLabel.props.children;
+        if (React.isValidElement(name) && name.props.className === 'font-medium text-foreground')
+          return React.cloneElement(node,{label:React.cloneElement(rowLabel,{children:[React.cloneElement(name,{'data-ch-keep':true}),...pills]})});
+      }
+      if (typeof aria === 'string') {
+        const action = testId?.startsWith('credential-rotate-') ? /^(Configure|Replace) ([\s\S]+)$/.exec(aria)
+          : /^credential-delete-(?!cancel$|confirm$).+/.test(testId) ? /^(Delete) ([\s\S]+)$/.exec(aria) : null;
+        if (action) {
+          const methods = {Configure:'配置',Replace:'替换',Delete:'删除'};
+          const display = label(`credential-action:${action[1]} {name}`,methods[action[1]] + '“{name}”').replace('{name}',() => action[2]);
+          return React.cloneElement(node,{'aria-label':display});
+        }
+      }
+      return node;
+    }
+  });
   const cookieDialogMessages = {
     'browser-site-data-delete-error':seq(["Couldn't delete cookies for ",C,'. Try again.'],c => ['无法删除“',c[1],'”的 Cookie，请重试。']),
     'browser-site-data-no-match':seq(['No sites match “',C,'”.'],c => ['没有与“',c[1],'”匹配的网站。'])
   };
+  ui('approved-sites-source', ['One list for all websites the agent can visit or read.','edits here update the single shared list.'], [
+    seq(['Opened from ',C,' ','— edits here update the single shared list.'], (c,node,props,React) =>
+      React.isValidElement(c[1]) ? ['从“',c[1],'”打开。在这里编辑会更新共用列表。'] : c)
+  ]);
+  const bankedQuotaUnits = {s:'秒',second:'秒',m:'分钟',minute:'分钟',h:'小时',hour:'小时',d:'天',day:'天'};
+  function bankedQuotaCoverage(text) {
+    if (typeof text !== 'string' || !text.startsWith('Gemini ')) return text;
+    if (text === 'Gemini limits') return label(text,'Gemini 额度');
+    const periods = text.slice(7).replace(/ limits?$/,'').split(/, | and | \+ /).map(period => {
+      if (/^daily$/i.test(period)) return '每日';
+      if (/^weekly$/i.test(period)) return '每周';
+      const match = /^(\d+)-?(second|minute|hour|day|[smhd])$/.exec(period);
+      return match ? match[1] + ' ' + bankedQuotaUnits[match[2]] : null;
+    });
+    return periods.every(Boolean) ? `Gemini ${periods.join('、')}额度` : text;
+  }
+  function bankedResetLabel(text) {
+    return text === 'Gemini quota reset' ? label(text,'Gemini 额度重置') : text;
+  }
+  ui('banked-reset-confirm-copy', ['This will restore your','banked-reset-quota-to-spare-warning'], [
+    seq(['This will restore your',' ',C,' ','back to 100% using your',' ',['soonest-expiring banked reset','banked reset'],' ','(',C,C,
+      '). You will have',' ',C,' ','remaining afterwards.'], (c,node,props,React) => {
+      const [coverage,reset,count] = [c[2],c[9],c[13]];
+      if (![coverage,reset,count].every(value => React.isValidElement(value) && typeof value.props.children === 'string')) return c;
+      const remaining = count.props.children === 'no banked resets' ? '0' : /^(\d+) banked resets?$/.exec(count.props.children)?.[1];
+      const expiry = c[10] === '' ? '' : /^, expires (.+)$/.exec(c[10])?.[1];
+      if (remaining === undefined || expiry === undefined) return c;
+      return ['将使用',c[6] === 'soonest-expiring banked reset' ? '最早到期的' : '', '已存重置次数“',
+        React.cloneElement(reset,{children:bankedResetLabel(reset.props.children),'data-ch-keep':true}),'”',expiry && `（${expiry} 到期）`,
+        '，把',React.cloneElement(coverage,{children:bankedQuotaCoverage(coverage.props.children)}),'恢复至 100%。之后还剩 ',
+        React.cloneElement(count,{children:remaining}),' 次。'];
+    })
+  ]);
+  ui('banked-reset-settings-copy', ['banked-resets-count','banked-reset-row-'], [], {
+    elementProperties:['headerRight'],
+    element(node,props,React) {
+      const {children,description,label:resetName,badge,'data-testid':id} = node.props;
+      if (id === 'banked-resets-count' && typeof children?.[0] === 'number' && children[1] === ' available')
+        return React.cloneElement(node,{children:['可用 ',children[0],' 次']});
+      if (!id?.startsWith('banked-reset-row-') || description?.type !== 'span' || !Array.isArray(description.props.children)) return node;
+      const [coverage,expiry] = description.props.children;
+      const expires = typeof expiry === 'string' && /^ · Expires (.+) \((\d+)d left\)$/.exec(expiry);
+      const count = typeof badge === 'string' && /^(\d+) left$/.exec(badge);
+      return React.cloneElement(node,{
+        label:React.createElement('span',{'data-ch-keep':true},bankedResetLabel(resetName)),
+        badge:count ? `剩余 ${count[1]} 次` : badge,
+        description:React.cloneElement(description,{children:[bankedQuotaCoverage(coverage),expires ? ` · ${expires[1]} 到期（剩 ${expires[2]} 天）` : expiry]})
+      });
+    }
+  });
+  ui('banked-reset-redeemed-copy', ['banked-reset-success-banner','banked-reset-success-banner-dismiss'], [], {
+    text(node) {
+      const children = node.props.children;
+      if (typeof children !== 'string') return null;
+      const match = /^Redeemed (.+)! (Gemini .+) (?:is|are) back to 100%\.$/.exec(children);
+      return match ? `已使用“${bankedResetLabel(match[1])}”，${bankedQuotaCoverage(match[2])}已恢复至 100%。` : null;
+    }
+  });
   ui('browser-site-cookies', ['browser-site-data-dialog','browser-site-data-delete-error','browser-site-data-no-match'], [], {
     element(node,props,React) {
       const id = node.props['data-testid'];
@@ -6648,10 +7392,118 @@
   ui('side-pane-description', ['Stream and control ',' directly in the side pane.'], [
     seq(['Stream and control ',C,' directly in the side pane.'],c => ['直接在侧边窗格中查看和控制 ',c[1],'。'])
   ]);
+  ui('feed-empty-state', ['feed-caught-up','backgroundWorkingCount:','Anything that needs your input will show up here.'], [
+    seq(['Show all (',C,')'],c => ['显示全部（',c[1],'）']),
+    seq(['Restore ',C,' cleared'],c => ['恢复 ',c[1],' 项已清除的动态'])
+  ], {
+    ariaLabels:{'Filter feed':'筛选动态'},
+    text(node) {
+      if (node.type !== 'p' || typeof node.props.children !== 'string') return null;
+      const match = /^(\d+) agents? (?:is|are) working quietly in the background\. Anything that needs your input will show up here\.$/.exec(node.props.children);
+      return match ? `${match[1]} 个智能体正在后台工作。需要你处理的事项会显示在这里。` : null;
+    }
+  });
+  ui('feed-panel', ['feeds-view','feed-details-resize-handle','Reset ('], [
+    seq(['Reset (',C,' cleared)'],c => ['恢复已清除的动态（',c[1],'）'])
+  ], {ariaLabels:{'Resize details panel':'调整详情面板大小'}});
+  const feedCardMarkers = ['"feed-card"','"feed-card-step-progress"','"feed-card-completing-bar"'];
+  function feedCardCount(text) {
+    const match = /^(\d+) (subagent|task|file)s?$/.exec(text);
+    if (!match) return text;
+    const noun = {subagent:'子智能体',task:'任务',file:'文件'}[match[2]];
+    return label(`feed-card:${match[2]}-count`,`{count} 个${noun}`).replace('{count}',() => match[1]);
+  }
+  const feedCompletionLabels = {
+    'Approved — continuing':'已批准，正在继续',
+    'Skipped command':'已跳过命令',
+    'Doc reviewed':'已审阅文档',
+    'Marked done':'已标为完成',
+    'Run cleared':'已清除运行记录',
+    'Subagent cleared':'已清除子智能体动态'
+  };
+  function feedCompletionText(text) {
+    if (own(feedCompletionLabels,text)) return label('feed-completion:'+text,feedCompletionLabels[text]);
+    const answer = /^Answered: “([\s\S]*)”$/.exec(text);
+    if (answer) return label('feed-completion:Answered: “{answer}”','已回答：“{answer}”').replace('{answer}',() => answer[1]);
+    const run = /^Running “([\s\S]*)” now$/.exec(text);
+    if (run) return label('feed-completion:Running “{name}” now','正在运行“{name}”').replace('{name}',() => run[1]);
+    return text;
+  }
+  ui('feed-card-copy',feedCardMarkers,[
+    seq([C,C],(children,node) => {
+      if (node.type !== 'div' || node.props.className !== 'truncate text-sm text-muted-foreground' || typeof children[1] !== 'string')
+        return children;
+      const more = /^ · \+(\d+) more$/.exec(children[1]);
+      return more ? [children[0],' · '+label('feed-card:{count} more artifacts','另有 {count} 项').replace('{count}',() => more[1])]
+        : children;
+    }),
+    seq([C,C,C],(children,node,props,React) => {
+      if (node.props['data-testid'] !== 'feed-card-completing-bar' || children[1]?.type !== 'span') return children;
+      const original = children[1].props.children;
+      if (typeof original !== 'string' || original !== props.pendingExit?.label) return children;
+      const localized = feedCompletionText(original);
+      return localized === original ? children : [children[0],React.cloneElement(children[1],{children:localized}),children[2]];
+    })
+  ],{
+    element(node,props,React) {
+      if (node.props['data-testid'] !== 'feed-card-step-progress') return node;
+      const match = /^(\d+) of (\d+) steps done$/.exec(node.props['aria-label']);
+      if (!match) return node;
+      const text = label('feed-card:{done} of {total} steps done','已完成 {done} 步，共 {total} 步')
+        .replace(/\{(done|total)\}/g,(_,key) => match[key === 'done' ? 1 : 2]);
+      return React.cloneElement(node,{'aria-label':text});
+    }
+  });
+  ui('feed-reply', ['"feed-reply-send"','"Send reply"'], [], {ariaLabels:{'Send reply':'发送回复'}});
+  ui('agent-sidebar-visibility', ['agents-visibility-search','agents-hide-non-admin-btn','agents-show-all-btn'], [
+    seq(['Hide non-admin (',C,')'],c => ['隐藏非管理员（',c[1],'）']),
+    seq(['Show all (',C,' hidden)'],c => ['显示全部（已隐藏 ',c[1],' 个）'])
+  ], {
+    ariaLabels:{'Filter agents':'筛选智能体'},
+    text(node) {
+      const text = node.props.children;
+      const match = typeof text === 'string' && /^Show in Sidebar \((\d+)\/(\d+)\)$/.exec(text);
+      return match ? `${label('Show in Sidebar','在侧边栏中显示')}（${match[1]}/${match[2]}）` : null;
+    }
+  });
+  ui('agent-sidebar-options', ['coordinators-more-button','Agents Options'], [], {ariaLabels:{'Agents Options':'智能体选项'}});
+  const noMatchingProjects = seq(['No matching ',['projects','workspaces']],c =>
+    label('project-selector:no-matching:'+c[1],`未找到匹配的${entityLabel(c[1])}。`));
   ui('type-empty-state', ['No ',' found','project-selector-trigger'], [
-    seq(['No ',C,' found'],c => ['未找到',entityLabel(c[1]),'。']),
-    seq(['No matching ',['projects','workspaces']],c => label('project-selector:no-matching:'+c[1],`未找到匹配的${entityLabel(c[1])}。`))
+    seq(['No ',C,' found'],c => ['未找到',entityLabel(c[1]),'。']),noMatchingProjects
   ]);
+  ui('cloud-project-menu', ['project-selector-new-remote-project','project-selector-trigger'], [
+    seq(['New ',['Remote Project','Cloud Project']], c => {
+      const text = c.join('');
+      return label(text,text);
+    })
+  ]);
+  ui('project-clone-host-menu', ['project-selector-clone-from-local-trigger','cloneableFromMachines:'], [], {
+    element(node,props,React) {
+      const {triggerTestId,title} = node.props;
+      // Other-device entries have a host ID as their React key. The unkeyed
+      // This Computer entry has its own fixed title in the dictionary.
+      if (typeof node.type === 'string' || node.key == null || triggerTestId !== 'project-selector-clone-from-local-trigger' ||
+          typeof title !== 'string' || !title.startsWith('Clone from ')) return node;
+      const host = title.slice('Clone from '.length);
+      return React.cloneElement(node,{title:label('project-clone-menu:host','从 {host} 克隆').replace('{host}',() => host)});
+    }
+  });
+  ui('project-clone-list', ['projectNoun:','itemTestId:','actionLabel:','data-project-name','Cloning locally'], [noMatchingProjects], {
+    element(node,{actionLabel},React) {
+      const id = node.props['data-testid'];
+      if (id !== 'project-selector-clone-remote-item' && id !== 'project-selector-clone-local-item') return node;
+      const {children,description} = node.props;
+      const name = node.props['data-project-name'];
+      if (typeof name !== 'string' || children?.type !== 'span' || children.props.children !== name) return node;
+      const translated = label(actionLabel,actionLabel);
+      const suffix = ' · '+actionLabel;
+      const localized = description === 'Cloning locally…' ? label(description,'正在克隆到本机…') :
+        description === actionLabel ? translated : typeof description === 'string' && description.endsWith(suffix)
+          ? description.slice(0,-actionLabel.length)+translated : description;
+      return React.cloneElement(node,{children:React.cloneElement(children,{'data-ch-keep':true}),description:localized});
+    }
+  });
   ui('onboarding-capabilities', ['Get Anything Done with '], [prefix('Get Anything Done with ','完成各类任务，就用 ')]);
   const importedProjectMessage = seq(['Successfully imported project:',' ',C,' from AI Studio'],c => ['已从 AI Studio 成功导入项目：',c[2]]);
   ui('import-project', ['Successfully imported project:',' from AI Studio'], [], {
@@ -6774,6 +7626,7 @@
       return weekday ? [c[0],React.cloneElement(c[3],{children:weekday}),'约 ',c[6]] : c;
     })
   ],{labels:{Hourly:'每小时',Daily:'每天',Weekly:'每周'}});
+  const onboardingTermsLink = seq(['Google ',C,' Terms of Service'],c => ['Google ',c[1],' 服务条款']);
   ui('onboarding-data-use', ['Yes, I agree to help improve ','userDataCollectionForceDisabled:'], [
     seq([C,' does not collect any of your prompts, content, or model responses but does collect general usage patterns such as feature adoption and active user counts (“product analytics”). Telemetry data will be handled in accordance with the Google Privacy Policy.'],c =>
       [c[0],' 不会收集你的提示词、内容或模型回答，但会收集功能使用情况、活跃用户数等一般使用模式（“产品分析”）。遥测数据将按照 Google 隐私政策处理。']),
@@ -6783,7 +7636,17 @@
       ['我同意 Google 按照 ',c[4],' 和 ',c[8],' 收集和使用我的互动数据，以帮助改进 ',c[1],'。我知道可以随时在设置中选择退出。']),
     seq(["Yes, I'd like to receive product updates, tips, and promotions from Google ",C,' via email.'],c =>
       ['我愿意通过电子邮件接收 Google ',c[1],' 的产品更新、使用技巧和促销信息。']),
-    seq(['Google ',C,' Terms of Service'],c => ['Google ',c[1],' 服务条款'])
+    onboardingTermsLink
+  ],{elementProperties:['label'],labels:{'Google Privacy Policy':'Google 隐私政策'}});
+  const onboardingInteractions = 'Allow Google to collect and use your Interactions data, subject to the';
+  const onboardingChangeSettings = '. You can control this from your settings at any point.';
+  const onboardingNewsletters = 'Sign up for newsletters, tips and tricks, and other notifications about';
+  ui('onboarding-data-use-checkboxes', [onboardingInteractions,'Stay up to date.'], [
+    seq([onboardingInteractions,' ',C,' ','and',' ',C,onboardingChangeSettings],c => [
+      label(onboardingInteractions,'允许 Google 依据以下条款收集和使用你的互动数据：'),c[2],'和',c[6],
+      label(onboardingChangeSettings,'。你随时可以在设置中更改此选项。')]),
+    seq([onboardingNewsletters+' ',C,'.'],c => [label(onboardingNewsletters,'订阅以下产品的新闻简报、使用技巧和其他通知：'),c[1],'。']),
+    onboardingTermsLink
   ],{elementProperties:['label'],labels:{'Google Privacy Policy':'Google 隐私政策'}});
   ui('debug-timing', ['Summarization retries:','Thinking duration:'], [
     seq(['Start (',C,'): ',C],c => ['开始（',label(c[1],c[1]),'）：',c[3]]),
@@ -7346,7 +8209,7 @@
   ui('artifact-review-proceeded', ['autoProceedUris:','nonLgtmComments','Auto-proceeded with'], [], {
     text(node,props) {
       const text = props.isTurboReviewMode ? 'Auto-proceeded with' : 'Proceeded with';
-      return node.type === 'span' && node.props.className === 'text-sm' && node.props.children === text
+      return node.type === 'span' && node.props.children === text
         ? label(props.isTurboReviewMode ? 'artifact-review:auto-proceeded' : 'artifact-review:proceeded',props.isTurboReviewMode ? '已自动按以下内容继续' : '已按以下内容继续') : null;
     }
   });
@@ -7458,6 +8321,38 @@
       return React.cloneElement(node,{
         message:label(message,'目前无法登录。'),
         action:{...action,ariaLabel:`重试加载 ${props.name} 的登录界面`,label:label(action.label,'重试')}
+      });
+    }
+  });
+  const oauthActionLabels = {Connect:'连接 {name}',Reconnect:'重新连接 {name}','Sign in to':'登录到 {name}'};
+  function oauthActionLabel(action,name) {
+    return label(`dynamic-oauth:${action} {name}`,oauthActionLabels[action]).replace('{name}',() => name);
+  }
+  ui('dynamic-oauth-connection-card', ['Your connection expired. Enter your','to connect an account.','ariaLabel:'], [], {
+    element(node,{name,expired},React) {
+      const {tone,message,action} = node.props;
+      const verb = expired ? 'Reconnect' : 'Connect';
+      if (tone !== 'warning' || typeof name !== 'string' || action?.label !== verb || action.ariaLabel !== `${verb} ${name}`)
+        return node;
+      return React.cloneElement(node,{
+        message:label(message,message),
+        action:{...action,label:label(verb,expired ? '重新连接' : '连接'),ariaLabel:oauthActionLabel(verb,name)}
+      });
+    }
+  });
+  ui('dynamic-oauth-config', ['dynamic-oauth-ready-modal','to continue to OAuth sign-in.','Continue to Sign In'], [], {
+    element(node,{pluginName},React) {
+      if (typeof pluginName !== 'string') return node;
+      const {title,description,confirmLabel,pendingLabel,errorPrefix} = node.props;
+      if (title === `Sign in to ${pluginName}`)
+        return React.cloneElement(node,{title:oauthActionLabel('Sign in to',pluginName)});
+      if (title !== `Connect ${pluginName}` || confirmLabel !== 'Continue to Sign In') return node;
+      return React.cloneElement(node,{
+        title:oauthActionLabel('Connect',pluginName),
+        description:label(description,description),
+        confirmLabel:label(confirmLabel,'继续登录'),
+        pendingLabel:pendingLabel === 'Connecting...' ? label('Connecting…','正在连接…') : pendingLabel,
+        errorPrefix:errorPrefix === 'Failed to start sign-in' ? label(errorPrefix,'无法开始登录') : errorPrefix
       });
     }
   });
@@ -7641,6 +8536,33 @@
     text(node) {
       return node.type === 'span' && node.props.className === '@max-[420px]/callbar:hidden' && node.props.children === 'End'
         ? label('voice-control:end','结束') : null;
+    }
+  });
+  const voiceTranscriptTitles = {'Voice transcript':'语音转录','Live transcript':'实时转录'};
+  const voiceSummaryProgress = () => label('Summarizing call…','正在总结通话…');
+  ui('voice-transcript-card',['voice-transcript-card','voice-transcript-summary-pending','Summarizing call'],[],{
+    text(node) {
+      const {children,className} = node.props;
+      if (typeof node.type !== 'string' && children === 'Summarizing call…') return voiceSummaryProgress();
+      if (node.type !== 'span') return null;
+      if (className === 'truncate font-medium text-foreground' && own(voiceTranscriptTitles,children))
+        return label(children,voiceTranscriptTitles[children]);
+      return children === 'Open' && className?.startsWith('flex h-7 shrink-0 items-center rounded-lg') ? label('Open','打开') : null;
+    },
+    element(node,{chat},React) {
+      const id = node.props['data-testid'];
+      if (id === 'voice-transcript-summary-lead' || id === 'voice-transcript-summary-point')
+        return React.cloneElement(node,{'data-ch-keep':true});
+      if (id !== 'voice-transcript-card') return node;
+      const match = /^Open (Voice transcript|Live transcript), ([\s\S]*)$/.exec(node.props['aria-label']);
+      if (!match) return node;
+      const [,title,rawDetails] = match;
+      const suffix = '. Summarizing call';
+      const pending = chat?.summaryPending && !chat.summary?.trim() && !chat.summaryPoints?.some(point => point.trim());
+      const details = pending && rawDetails.endsWith(suffix)
+        ? rawDetails.slice(0,-suffix.length)+'。'+voiceSummaryProgress() : rawDetails;
+      const template = label(`aria-template:voice-transcript-card:Open ${title}, {details}`,`打开${voiceTranscriptTitles[title]}，{details}`);
+      return React.cloneElement(node,{'aria-label':template.replace('{details}',() => details)});
     }
   });
   ui('media-modal-native-errors',['media-modal-title','Failed to load media','Loading media...'],[],{
@@ -7870,6 +8792,27 @@
       ? [label('Uses your local clone,','使用本机克隆的仓库：'),' ',React.isValidElement(children[2])
         ? React.cloneElement(children[2],{'data-ch-keep':true}) : children[2]] : children)
   ],{elementProperties:['localDescription']});
+  ui('project-run-location', ['location-selector-trigger','location-local','location-cloud','Where the agent runs, current:'], [], {
+    element(node,{location,localMachine,busyLabel,hostLocations},React) {
+      const id = node.props['data-testid'];
+      if (id === 'location-local' && typeof localMachine?.name === 'string' && node.props.children?.type === 'span')
+        return React.cloneElement(node,{children:React.cloneElement(node.props.children,{'data-ch-keep':true})});
+      if (id !== 'location-selector-trigger' || !location) return node;
+      const [icon,title,chevron] = Array.isArray(node.props.children) ? node.props.children : [];
+      if (title?.type !== 'span' || typeof title.props.children !== 'string') return node;
+      const selectedHost = hostLocations?.list.find(host => host.id === hostLocations.selectedId);
+      const isCloud = selectedHost ? selectedHost.kind === 'cloud' : location.kind !== 'local';
+      const source = title.props.children;
+      const display = isCloud ? label(source,source === 'Remote' ? '远程' : source) :
+        selectedHost?.label ?? localMachine?.name ?? label('This Computer','本机');
+      const busy = busyLabel === 'Cloning locally…' ? label(busyLabel,'正在克隆到本机…') : busyLabel;
+      const aria = label('location-selector:current','智能体运行位置：{location}').replace('{location}',() => display);
+      return React.cloneElement(node,{
+        'aria-label': busy ? `${aria}（${busy}）` : aria,
+        children:[icon,React.cloneElement(title,{children:display,'data-ch-keep':true}),chevron]
+      });
+    }
+  });
 
   ui('branch-worktree-caption', ['branch-pill-label','selectedEnvironment:','Keeps your checkout untouched'], [], {
     element(node,props,React) {
@@ -8130,6 +9073,19 @@
       return match ? (match[1] ?? '')+`${match[2]} 轮对话` : null;
     }
   });
+  ui('navigator-group-button', ['"conversation-navigator-group"','data-group-key'], [], {
+    element(node,props,React) {
+      if (node.type !== 'button' || node.props['data-testid'] !== 'conversation-navigator-group') return node;
+      const match = /^([\s\S]+), (\d+) turns?$/.exec(node.props['aria-label']);
+      if (!match) return node;
+      const ariaLabel = label('navigator-group:{title}, {count} turns','{title}，共 {count} 轮对话')
+        .replace(/\{(title|count)\}/g,(_,field) => field === 'title' ? match[1] : match[2]);
+      return React.cloneElement(node,{'aria-label':ariaLabel});
+    }
+  });
+  ui('navigator-scroll-button', ['Scroll turns up','Scroll turns down','onScroll:'], [], {
+    ariaLabels:{'Scroll turns up':'向上滚动对话轮次','Scroll turns down':'向下滚动对话轮次'}
+  });
   ui('navigator-message-card-count', ['conversation-navigator-card','No message text',' of '], [
     seq([C,' of ',C],(children,node) => node.type === 'span' && typeof children[0] === 'number' && typeof children[2] === 'number'
       ? [children[0],' / ',children[2]] : children)
@@ -8366,13 +9322,24 @@
   }
 
   // Existing/in-flight native reporters may already hold their original callback.
-  // Project only the two Markdown display props; keep the stored notification and
-  // its identity checks, openUri/action callbacks and link behavior untouched.
-  ui('git-push-notification',['toast-notification','data-notification-tag','toastItem:','customUrlSchemes:'],[],{
+  // Project the owned display fields; keep the stored notification and its
+  // identity checks, openUri/action callbacks and link behavior intact.
+  ui('native-notification-copy',['toast-notification','data-notification-tag','toastItem:','customUrlSchemes:'],[],{
     element(node,props,React) {
       const view = props.toastItem?.data?.viewModel;
       if (view?.kind !== 'notification') return node;
-      const notification = view.notification, display = gitPushNotificationDisplay(notification);
+      const notification = view.notification;
+      if (notification?.tag === 'clone-cloud-project-error' && notification.title === 'Failed to clone project locally' &&
+          node.type === 'span' && node.props.className === 'whitespace-pre-line') {
+        const match = / \((\d+) (?:folder was|folders were) cloned before the failure\)$/.exec(notification.message);
+        const {children} = node.props;
+        const tail = Array.isArray(children) ? children.at(-1) : children;
+        if (!match || typeof tail !== 'string' || !tail.endsWith(match[0])) return node;
+        const suffix = label('project-clone:partial-failure','（失败前已克隆 {count} 个文件夹）').replace('{count}',() => match[1]);
+        const translated = tail.slice(0,-match[0].length)+suffix;
+        return preserveDisplayText(node,Array.isArray(children) ? [...children.slice(0,-1),translated] : translated,React);
+      }
+      const display = gitPushNotificationDisplay(notification);
       if (display === notification || typeof node.type === 'string') return node;
       if (node.props.markdown === notification.title) return React.cloneElement(node,{markdown:display.title});
       return node.props.markdown === notification.message ? React.cloneElement(node,{markdown:display.message}) : node;
@@ -8580,18 +9547,36 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   const definitionIds = uiDefinitions.filter(value => !value.stepKind && value.markers.length).map(value => value.id);
   for (let index=0;index<uiEntries.length;index++) lexicalUiDescendants(uiEntries[index],definitionIds);
 
-  // Translate the app-supplied drafts at their native display entry points.
-  for (const [markers,literals] of [
+  // Translate app-supplied status text and draft defaults in their owners.
+  const translateStatusCopy = text => options.translate?.(text) ?? text;
+  function inboxTriageCopy(text) {
+    const title = /^Resolved "([\s\S]+)"$/.exec(text)?.[1];
+    return title === undefined ? label(`inbox-triage:${text}`,text) :
+      label('inbox-triage:Resolved "{title}"','已将“{title}”标为已处理').replace('{title}',() => title);
+  }
+  for (const [markers,literals,kind = 'native-conversation-status',copy = translateStatusCopy] of [
+    [['sparseNoticeSteps:','Activate Load older messages to continue.','"Loaded older messages"'],
+      /"(?:Loaded older messages|No more older messages|Couldn't load older messages\. Try again\.)"|`No visible messages in last \$\{[\w$]+\} steps\. Activate Load older messages to continue\.`/g],
+    [['shouldAnnounce:','Still thinking, ${','"Done."'],
+      /"(?:Working|Thinking|Done\.|User cancelled agent execution\.|Agent execution failed\.)"|`Still thinking, \$\{[\w$]+\} seconds`/g],
+    [['subagent-group-collapsible','"Starting":"Started"'],
+      /`\$\{[\w$]+\?"Starting":"Started"\} \$\{[\w$]+\.length\} subagents`/g],
+    // The first item of the joined Feed summary can itself look like a count.
+    // Translate only the expressions that format native counts before joining.
+    [feedCardMarkers,/`\$\{([\w$]+)\} (?:subagent|task|file)\$\{\1===1\?"":\s*"s"\}`/g,'native-feed-card-count',feedCardCount],
+    [['sidebar_inbox_resolved_state','resolve-conversation-${','Returned conversation to Inbox','Moved to Resolved.'],
+      /`Resolved "\$\{[\w$]+\.trim\(\)\}"`|"(?:Conversation resolved|Moved to Resolved\.|Returned conversation to Inbox)"/g,
+      'native-inbox-triage',inboxTriageCopy],
+    [ephemeralToolStatusMarkers, /"(?:Working|Waiting for your approval)"/g],
     [['remote-automation-chat-card','Help me set up a remote automation'],
-      /" Help me set up a remote automation to "/g],
+      /" Help me set up a remote automation to "/g,'native-remote-automation-draft'],
     [['cloud-trigger-detail-edit-in-chat','Help me update my remote automation'],
-      /` Help me update my remote automation \$\{[\w$]+\}: `/g]
+      /` Help me update my remote automation \$\{[\w$]+\}: `/g,'native-remote-automation-draft']
   ]) {
     const entry = uiEntries.find(candidate => markers.every(marker => candidate.source.includes(marker)));
     if (!entry) continue;
     const source = entry.source.replace(literals, text => `__chStatusLabel(${text})`);
-    prepareNativeCallbackCopy(entry,'native-remote-automation-draft',localize => compileFormatter(source,localize),
-      text => options.translate?.(text) ?? text);
+    prepareNativeCallbackCopy(entry,kind,localize => compileFormatter(source,localize),copy);
   }
 
   const uiKeys = [], installedUiEntries = new WeakSet();
@@ -8894,12 +9879,18 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
   // Other aria-label values can contain filenames, answers, or operation keys.
   const fixedAriaControls = new Set(`
     media-modal-video-center-toggle media-modal-video-hold-2x media-modal-zoom-controls pill-comment-edit
+    scoped-fixed-copy
+    artifact-card-url-split-button-caret artifact-card-split-button-caret
     browser-url-input browser-autocomplete-dropdown browser-history-delete-item preview-url-bar-open-new-tab
     mention-menu-searching-row selection-code-search-button url-security-close url-security-back
     webview-downloads-close builtin-browser-back builtin-browser-forward builtin-browser-reload
     webview-url-bar-draft-reopen webview-url-bar-draft-discard webview-url-bar-inspect-button webview-url-bar-screenshot
     webview-url-bar-open-external settings-error-messages-copy-button gcp-project-combobox-trigger setup-script-copy-button
+    dynamic-oauth-copy-callback-uri
     browser-site-data-list voice-picker-close settings-upload-debug-bundle-button ssh-connect-host-input
+    browser-site-data-chrome-list credential-dotenv-textarea dictation-languages-pills dictation-languages-toggle
+    dictation-languages-popover banked-reset-success-banner-dismiss
+    gemini-api-key-input gemini-api-key-visibility-toggle gemini-api-key-clear-button
     code-block-preview-toggle media-overflow-menu agent-embed-open-button comments-modal-close
     user-message-content ask-question-collapse-button ask-question-dismiss-button mcp-app-open-in-side-pane
     side-question-insert-to-main palette-delete-button onboarding-back lsp-peek-references-panel
@@ -8911,6 +9902,7 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     side-question-resize-handle side-question-tab-stop side-question-tab-delete side-question-tab-promote
     workspace-mismatch-menu jj-worktree-selector-trigger voice-mic-warning-dismiss
     voice-speed-panel voice-speed-slider voice-call-controls voice-call-end
+    holiday-frost-dismiss-button
     send-button-loading send-button queued-messages-expand-button queued-messages-card
     live-docked marketplace-bundles-banner plugins-create-with-prompt add-mcp-button
     marketplace-footer plugins-tabs overview-panel-customize-trigger coordinator-icon-picker
@@ -8932,6 +9924,20 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     new-sidecar-remove-trigger new-sidecar-steps cloud-trigger-renew-all-credentials instance-selector-set-up
     webview-url-bar-downloads conversations-palette-filter-trigger hover-card-status-item-copy model-selector-effort-info
   `.trim().split(/\s+/));
+  const fixedAriaScopes = [
+    ['.settings-modal-container, .settings-modal-container *', new Set([
+      'Settings','Close','Interface Layout','Queue until after the current turn.','Send after the current tool call.',
+      'Press Enter to send, Shift+Enter for a new line.','Press Cmd+Enter to send, Enter for a new line.',
+      'Press Ctrl+Enter to send, Enter for a new line.','Device name','Show Remote Control QR code',
+      'System','Light','Dark','Reset to preset','Background','Foreground','Accent','Search shortcuts',
+      'Refresh quota and credits data'
+    ])],
+    [':is([data-testid="cascade-system-message-toolbar"], [data-testid="user-message-actions"]) button[data-tooltip-id]',
+      new Set(['Copy','Copied','Good response','Bad response'])],
+    ['.agy-composer-footer button[data-tooltip-id]', new Set(['Add context','Record voice memo','Stop recording'])],
+    ['[data-testid="section-header"] button[data-tooltip-id]', new Set(['New Conversation'])],
+    ['.agy-inset-shell button[data-tooltip-id]', new Set(['Go Back','Go Forward'])]
+  ];
   // Only some parameters are themselves fixed UI labels. Other fields (file
   // names, commands, comments) go verbatim through the scoped dictionary.
   const compoundAriaRules = new Map([
@@ -8943,15 +9949,11 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     ['sidecar-new-button', [/^Add ([\s\S]+)$/, m => `添加${interfaceLabel(m[1])}`]],
     ['settings-app-version-caption', [/^Version [\w.+-]+$/, m => translate(m[0])]],
     ['comment-group-count', [/^\d+ comments?$/, m => translate(m[0])]],
+    ['subagent-group-collapsible', [/^(Starting|Started) \d+ subagents$/, m => translate(m[0])]],
     ['shortcut-row', [/^(?:(Shortcut|Remove shortcut) (.+?) for (.+)|Add shortcut for (.+)|Reset (.+) to default)$/, m => {
       if (m[5]) return `将“${interfaceLabel(m[5])}”的快捷键重置为默认值`;
       if (m[4]) return `为“${interfaceLabel(m[4])}”添加快捷键`;
       return m[1] === 'Shortcut' ? `“${interfaceLabel(m[3])}”的快捷键：${m[2]}` : `移除“${interfaceLabel(m[3])}”的快捷键 ${m[2]}`;
-    }]],
-    ['step-plan-chip', [/^((?:\d+\/\d+ steps)?(?: · \d+ (?:failed|skipped))*)\. (Hide|Show) plan$/, m => {
-      const counts = m[1].replace(/(\d+)\/(\d+) steps/, '已完成 $1/$2 步')
-        .replace(/(\d+) failed/, '$1 步失败').replace(/(\d+) skipped/, '已跳过 $1 步');
-      return (counts ? counts + '。' : '') + (m[2] === 'Show' ? '显示计划' : '收起计划');
     }]],
     ['model-selector-trigger', [/^Select model, current: /, (_, value) => translate(value)]],
     ['project-selector-trigger', [/^Select project, current: /, (_, value) => translate(value)]],
@@ -8964,8 +9966,11 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
     for (const prefix of ['voice-picker-dot','trigger-remove-filter','resource-connect']) {
       if (id.startsWith(prefix + '-')) return prefix;
     }
-    if (!id && el.matches('button') && el.closest('[data-testid^="shortcut-row-"]')) return 'shortcut-row';
-    return id;
+    if (id) return id;
+    if (el.matches('[data-testid^="shortcut-row-"] button')) return 'shortcut-row';
+    const label = el.getAttribute('aria-label');
+    return fixedAriaScopes.some(([selector,labels]) => labels.has(label) && el.matches(selector))
+      ? 'scoped-fixed-copy' : '';
   }
   function translateControlAria(id, value) {
     if (fixedAriaControls.has(id)) {
@@ -9158,7 +10163,6 @@ const navigatorGroupEntry = nativeFunctions.find(entry => entry.source.includes(
         [/^Send feedback as (.+)$/, m => `${interfaceLabel('Send feedback as')}${m[1]}`],
         [/^Select project, current: (.+)$/, m => `选择项目，当前：${projectPlaceholders.has(m[1])?(strings[m[1]]||m[1]):m[1]}`],
         [/^Agent permissions preset selector, current: (.+)$/, m => `选择智能体权限预设，当前：${m[1]}`],
-        [/^Load older messages, showing (\d+) of (\d+)$/, m => `加载更早的消息，已显示 ${m[1]} / ${m[2]}`],
         [/^(.+?) Sends immediately$/, m => `${m[1]} 立即发送`],
         [/^(.+?) Queues after the turn$/, m => `${m[1]} 排队，当前轮次结束后发送`],
         [/^(.+?) On empty prompt, sends next in queue$/, m => `${m[1]} 输入框为空时，发送下一条排队消息`],

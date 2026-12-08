@@ -339,6 +339,27 @@ test('disabled context controls leave only native usage and quota displays', t =
   assert.equal(f.row('context','使用比例'), '25%');
 });
 
+test('fallback SVG rings render percentage and semantic stroke color without native React globals', t => {
+  const f = fixture(undefined, {contextOverridesEnabled:false});
+  t.after(() => f.view.dispose());
+  const ringButton = key => f.elements.find(element => element.dataset.ring === key);
+  const ringText = key => ringButton(key).children.find(child => child.className === 'percentage').textContent;
+  const ringArc = key => ringButton(key).children.find(child => child.getAttribute('class') === 'native-fallback').children[1];
+
+  f.view.update({
+    used:460800, maxContext:512000, compactionReference:512000, modelCapacity:1048576,
+    fiveHourQuota:{remainingFraction:1, resetAtMs:f.now() + 60000},
+    weeklyQuota:{remainingFraction:0.08, resetAtMs:f.now() + 86400000}
+  });
+  assert.equal(ringText('context'), '90%');
+  assert.equal(ringArc('context').getAttribute('stroke'), '#ef4444');
+  assert.equal(ringText('five-hour'), '100%');
+  assert.equal(ringArc('five-hour').getAttribute('stroke'), '#22c55e');
+  assert.equal(ringArc('five-hour').getAttribute('stroke-dashoffset'), '0.000');
+  assert.equal(ringText('weekly'), '8%');
+  assert.equal(ringArc('weekly').getAttribute('stroke'), '#ef4444');
+});
+
 test('compact button mounts right after weekly quota, explains disabled reasons, triggers native compact, and cleans up', t => {
   let clicks = 0;
   const f = fixture(undefined, {contextOverridesEnabled:false, actions:{compactConversation:() => { clicks++; }}});

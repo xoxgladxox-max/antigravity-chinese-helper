@@ -132,6 +132,7 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
     getStatus,
     mainSettingsChanged: () => serial(async () => getStatus()),
     refresh: () => serial(async () => getStatus()),
+    refreshNativeUi: () => serial(async () => getStatus()),
     setLimit: () => serial(async () => getStatus()),
     launch() {
       return serial(async () => {
@@ -176,7 +177,8 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
 }
 
 /** Manage the desktop backend selected at cold start and its lifetime. */
-export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applications/Antigravity.app', appStoragePath, onChange, contextOverridesEnabled = CONTEXT_OVERRIDES_ENABLED, platform = process.platform, env = process.env, home = homedir() }) {
+export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applications/Antigravity.app', appStoragePath, onChange,
+  contextOverridesEnabled = CONTEXT_OVERRIDES_ENABLED, nativeUiDictionary = {}, platform = process.platform, env = process.env, home = homedir() }) {
   if (platform === 'win32') {
     return createWindowsBackendManager({ appPath, onChange, env, home });
   }
@@ -490,7 +492,7 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
       if (disposed) return getStatus();
       const owned = createOwner(helper, executable, layout, receipt.appPid, receipt.backendPid, receipt);
       try {
-        owned.opening = connectBackendApp({ enabled: true, ...receipt, helperBackendPath: helper,
+        owned.opening = connectBackendApp({ enabled: true, ...receipt, helperBackendPath: helper, nativeUiDictionary,
           ...callbacks(owned, receipt.officialBackendPath, helper) });
         const session = await owned.opening;
         owned.session = session;
@@ -513,6 +515,10 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
   return {
     ready,
     getStatus,
+    async refreshNativeUi(dictionary) {
+      nativeUiDictionary = dictionary;
+      if (!disposed && !owner?.ending) await owner?.session?.refreshNativeUi(dictionary);
+    },
     mainSettingsChanged() {
       return serial(async () => {
         if (disposed || !contextOverridesEnabled) return getStatus();
@@ -627,8 +633,8 @@ export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applica
           if (disposed) return { launched: false, message: '汉化助手已退出' };
           const owned = createOwner(helper, executable, prepared.layout);
           try {
-            owned.opening = launchBackendApp({ enabled: true, appExecutable: executable,
-              officialBackendPath: official, helperBackendPath: helper, appArgs: desktopDebugArgs, env: environment,
+            owned.opening = launchBackendApp({ enabled: true, appExecutable: executable, appBundlePath: appPath,
+              officialBackendPath: official, helperBackendPath: helper, appArgs: desktopDebugArgs, env: environment, nativeUiDictionary,
               ...callbacks(owned, official, helper) });
             const session = await owned.opening;
             owned.session = session;

@@ -1,6 +1,6 @@
 import { CliCompatibilityError } from './cli-compatibility.mjs';
 import { fileOffsetFor, pageAddress } from './cli-localization.mjs';
-import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
+import { relocateStatusLiteralLayouts } from './cli-panel-status-profiles.mjs';
 
 const model = 'google3/third_party/jetski/cli/model/model.(*ToolConfirmationModel).';
 
@@ -45,7 +45,9 @@ function confirmationProfile(buffer, metadata, profile, dictionary) {
     const lengths = ['No, deny creation', 'Yes, allow access'].map(text =>
       Buffer.byteLength(strings['cli-ui:' + text] || strings[text] || text));
     if (lengths[0] !== lengths[1]) throw new CliCompatibilityError('CLI 文件操作选项需要等长的拒绝创建和允许访问译文');
-    const blocks = choiceBlocks.map(block => relocateStatusLiteralGroup(buffer, metadata, {name:profile.name, ...block}));
+    const blocks = choiceBlocks.map(block => relocateStatusLiteralLayouts(buffer, metadata, {
+      name:profile.name, ...block, layouts:block.layouts ?? [{}],
+    }));
     return {...profile, size:blocks[0].size, guards:blocks.flatMap(block => block.guards),
       literals:blocks.flatMap(block => block.literals)};
   }
@@ -54,6 +56,14 @@ function confirmationProfile(buffer, metadata, profile, dictionary) {
 
 // The edit and permission branches moved independently in 1.5.17. Each
 // retains its own checked stores/selects; all three amendment labels call Sprintf.
+// In 1.5.24 the two conditional selects share X2 instead of X1.
+const fileChoiceLabels = [
+  [0x1158,1,'No, deny creation',[0x1188,1],[0x118c,2]],
+  [0x1160,2,'No, deny access',[0x118c,2],[0x1198,1]],
+  [0x1170,1,'Yes, allow creation',[0x1198,2],[0x1188,1]],
+  [0x1178,2,'Yes, allow access',[0x1188,1],[0x118c,2]],
+];
+
 const choiceBlocks = [
   {guards:[[0x110, 0xa9009003], [0x120, 0xa9019003]],
     literals:[
@@ -61,13 +71,16 @@ const choiceBlocks = [
       [0x1ec,0x1e4,8,8,'Yes, and always allow non-workspace access'],
     ]},
   {occurrences:3, literals:[[0,8,0,1,'No, and tell %s what to do differently',28]]},
-  {guards:[[0xc54, 0xa9008c02], [0x1168, 0x9a821021], [0x1180, 0x9a821021],
-      [0x1190, 0x9a821022], [0x119c, 0x9a811041]],
+  {layouts:[false,true].map(updated => ({
+    guards:[[0xc54, 0xa9008c02], [0x1168, 0x9a821021], [0x1180, 0x9a821021],
+      [0x1190, updated ? 0x9a821021 : 0x9a821022], [0x119c, 0x9a811041]],
     literals:[
       [0x638,0x640,3,4,'Yes, elevate'], [0x64c,0x658,4,3,'No, deny'], [0x8f0,0x8fc,5,4,'No, deny'],
       [0xc48,0xc50,2,3,'Yes, run command'], [0xddc,0xdbc,7,7,'No, cancel'],
-      [0x1158,0x1188,1,1,'No, deny creation'], [0x1160,0x118c,2,2,'No, deny access'],
-      [0x1170,0x1198,1,2,'Yes, allow creation'], [0x1178,0x1188,2,1,'Yes, allow access'],
+      ...fileChoiceLabels.map(([pointer,pr,text,legacyLength,updatedLength]) => {
+        const [lengthOffset,lengthRegister] = updated ? updatedLength : legacyLength;
+        return [pointer,lengthOffset,pr,lengthRegister,text];
+      }),
       [0x1224,0x1230,5,4,'Yes, and always allow non-workspace access'],
       ...[[0x6b0,'Yes, grant permission for %s in this conversation'],
         [0x764,'Yes, grant permission for %s (Persist to %s)'],
@@ -82,7 +95,8 @@ const choiceBlocks = [
       ].map(([offset, text]) => [offset,offset+8,0,1,text,offset+28]),
       ...[[0x6f4,4], [0x7fc,4], [0xae8,3], [0xb9c,4]].map(([offset, reg]) =>
         [offset,offset-4,reg,reg-1,'remote settings']),
-    ]},
+    ],
+  }))},
 ];
 export const cliConfirmationLiteralProfiles = [
   {name:model + 'choices', optional:true, resolve:confirmationProfile},

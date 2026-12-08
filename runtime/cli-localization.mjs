@@ -76,6 +76,7 @@ function staticSettingsSlots(buffer, metadata, fn, fields) {
     const tails = [
       [[0xad404430,0xad004410],32],
       [[0x3dc00830,0x3d800810],16],
+      [[0x3dc00030,0x3d800010],16],
       [[0xf9400039,0xf9000019],8],
       [[0xf9401839,0xf9001819],8],
     ];
@@ -110,20 +111,25 @@ function staticSettingsSlots(buffer, metadata, fn, fields) {
   // appendExternalSettingFields is inlined here. Its AI Credits field is a
   // separate template copied in 32-byte pairs, with a final word on 1.5.16.
   if (fn.name === settingsInitializer && fn.size >= 0x1450) {
-    const {stride} = tables[0], relative = grouped ? 0x1488 : stride === 168 ? 0x1444 : 0x141c;
-    const offset = fn.fileOffset + relative, word = index => buffer.readUInt32LE(offset + index * 4);
+    const {stride} = tables[0];
     const copy = grouped ? [0xb24007f8,0xacc14450,0xac814430,0xacc14450,0xac814430,0xd1000718,0xb5ffff78,
       0x3dc00050,0x3d800030,0xf9400859,0xf9000839] : [0xad404450,0xad004430,0xad414450,0xad014430,0xad424450,
       0xad024430,0xad434450,0xad034430,0xad444450,0xad044430,
       ...(stride === 168 ? [0xf9405059,0xf9005039] : [])];
-    if (offset + (copy.length + 3) * 4 > fn.fileOffset + fn.size ||
-        word(0) !== (stride === 160 ? 0x910463e1 : 0x910483e1) || ((word(1) & 0x9f00001f) >>> 0) !== 0x90000002 ||
-        ((word(2) & 0xffc003ff) >>> 0) !== 0x91000042 ||
-        copy.some((expected, index) => word(index + 3) !== expected)) {
+    const matches = [];
+    for (let relative = 0; relative + (copy.length + 3) * 4 <= fn.size; relative += 4) {
+      if (!grouped && relative !== (stride === 168 ? 0x1444 : 0x141c)) continue;
+      const word = index => buffer.readUInt32LE(fn.fileOffset + relative + index * 4);
+      if (((word(0) & 0xffc003ff) >>> 0) !== 0x910003e1 || ((word(1) & 0x9f00001f) >>> 0) !== 0x90000002 ||
+          ((word(2) & 0xffc003ff) >>> 0) !== 0x91000042 ||
+          copy.some((expected, index) => word(index + 3) !== expected)) continue;
+      const address = pageAddress(word(1), metadata.imageBase + fn.rva + relative + 4) + ((word(2) >>> 10) & 0xfff);
+      matches.push({offset:fileOffsetFor(metadata, address, stride), size:stride, stride, fieldPrefix:'external.'});
+    }
+    if (matches.length !== 1) {
       throw new CliCompatibilityError('Unsupported CLI settings display: external field copy changed');
     }
-    const address = pageAddress(word(1), metadata.imageBase + fn.rva + relative + 4) + ((word(2) >>> 10) & 0xfff);
-    tables.push({offset:fileOffsetFor(metadata, address, stride), size:stride, stride, fieldPrefix:'external.'});
+    tables.push(matches[0]);
   }
   const slots = [];
   for (const table of tables) {
@@ -256,8 +262,10 @@ function groupedSettingLabelSite(buffer, renderer) {
     const groupLabel = stackSlot(start), label = stackSlot(start + 12);
     if (label === null || groupLabel !== label + 32 || word(start + 8) !== 0xa9401363 ||
         word(start + 20) !== 0xa9401b65 || word(start + 32) !== 0xb4000087 || word(start + 36) !== 0xb4000064 ||
-        word(start + 40) !== 0xaa0403e6 || word(start + 44) !== 0xaa0303e5 || word(start + 48) !== 0x91401ffb ||
-        word(start + 52) !== 0x397ea367 || ((word(start + 56) & 0x7f00001f) >>> 0) !== 0x36000007) continue;
+        word(start + 40) !== 0xaa0403e6 || word(start + 44) !== 0xaa0303e5 ||
+        ((word(start + 48) & 0xffc003ff) >>> 0) !== 0x914003fb ||
+        ((word(start + 52) & 0xffc003ff) >>> 0) !== 0x39400367 ||
+        ((word(start + 56) & 0x7f00001f) >>> 0) !== 0x36000007) continue;
     const contextFileOffset = renderer.fileOffset + start, offset = start + 48;
     sites.push({functionName:renderer.name, rva:renderer.rva + offset, fileOffset:renderer.fileOffset + offset,
       word:word(offset), pointerRegister:5, lengthRegister:6, replayFirst:true, contextFileOffset,

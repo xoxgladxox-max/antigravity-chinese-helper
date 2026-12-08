@@ -176,6 +176,65 @@ test('Swarm translation rejects an unrelated page before observing or changing c
   assert.equal(http.observers.length, 0);
 });
 
+test('GIF preview follows the native popup export and preserves the download', async () => {
+  const f = fixture(), file = 'demo-graph.gif', blobUrl = 'blob:plugin://swarm/demo';
+  const title = new Element('title'), body = new Element('body');
+  const html = new Element('html',{},[new Element('head',{},[title]),body]);
+  const preview = {URL:'about:blank',body,documentElement:html,querySelector:selector=>html.querySelector(selector)};
+  Object.defineProperty(preview,'title',{get:()=>title.textContent,set:value=>{title.textContent=value;}});
+  const listeners = new Map();
+  const popup = {document:preview,
+    addEventListener:(name,callback)=>listeners.set(name,callback),
+    removeEventListener:(name,callback)=>{if(listeners.get(name)===callback)listeners.delete(name);}
+  };
+  const calls = [];
+  const nativeOpen = f.window.open = function (...args) {calls.push({receiver:this,args});return popup;};
+  const exportButton = new Element('button',{id:'graph-export-gif'});
+  f.elements.board.append(exportButton);
+  const strings = {...dictionary.strings,
+    'swarm-ui:Exporting {filename}…':'正在导出 {filename}…',
+    'swarm-ui:Rendering {filename}…':'正在渲染 {filename}…',
+    'swarm-ui:Download {filename}':'下载 {filename}',
+    'swarm-ui:{title} graph replay':'{title}的协作图回放',
+    'swarm-ui:{count} frames · {size}':'{count} 帧 · {size}',
+  };
+  const api = f.install({strings});
+  assert.equal(f.window.open('https://example.invalid','_blank','noopener,noreferrer'),popup);
+  assert.equal(f.observers.length,1);
+
+  exportButton.disabled = true;
+  assert.equal(f.window.open('','_blank'),popup);
+  assert.equal(calls[1].receiver,f.window);
+  assert.deepEqual(calls[1].args,['','_blank']);
+  preview.title = 'Exporting '+file+'…';
+  body.textContent = 'Rendering '+file+'…';
+  await f.mutate([]);
+  assert.equal(preview.title,'正在导出 '+file+'…');
+  assert.equal(body.textContent,'正在渲染 '+file+'…');
+
+  const image = new Element('img',{src:blobUrl,alt:'Demo $& {title} graph replay'});
+  const link = new Element('a',{href:blobUrl,download:file},['Download '+file]);
+  const meta = new Element('span',{},['1 frame · 2 KB']);
+  preview.title = file;
+  body.childNodes.length = 0;
+  body.append(image,new Element('div',{},[link,meta]));
+  await f.mutate([]);
+  assert.equal(preview.title,file);
+  assert.equal(image.getAttribute('alt'),'Demo $& {title}的协作图回放');
+  assert.equal(link.textContent,'下载 '+file);
+  assert.equal(meta.textContent,'1 帧 · 2 KB');
+  assert.equal(link.getAttribute('href'),blobUrl);
+  assert.equal(link.getAttribute('download'),file);
+  api.refresh({strings:{...strings,'swarm-ui:Download {filename}':'保存 {filename}'}});
+  assert.equal(link.textContent,'保存 '+file);
+  api.uninstall();
+  assert.equal(f.window.open,nativeOpen);
+  assert.equal(listeners.size,0);
+  assert.equal(image.getAttribute('alt'),'Demo $& {title} graph replay');
+  assert.equal(link.textContent,'Download '+file);
+  assert.equal(meta.textContent,'1 frame · 2 KB');
+});
+
 test('Swarm UI projection follows native updates, protects data, refreshes and restores cleanly', async () => {
   const f = fixture(), api = f.install(dictionary);
   assert.equal(api.version, '0.3.48');
@@ -483,4 +542,44 @@ test('Swarm history keeps loading, retry, search and missing-post feedback in Ch
   assert.equal(banner.textContent,'加载前 1 条留言（共 21 条较早留言）');
   api.uninstall();
   assert.equal(banner.textContent,'Show 1 earlier post (21 older)');
+});
+
+test('hive graph translates fixed roles, progress and legends while preserving custom thread labels and bee actions', async () => {
+  const f = fixture(), e = (tag, attrs, ...children) => new Element(tag,attrs,children);
+  const userCell = e('path',{class:'hv-cell sel','data-c':'0'},e('title',{},'Other · 1/1 done · @s2-od-1'));
+  const otherCell = e('path',{class:'hv-cell','data-c':'1'},e('title',{},'Other · 1/1 done · @s2-od-2'));
+  const hub = e('title',{},'Coordinator · 121 of 125 done');
+  const user = e('text',{class:'hv-t'},'Other'), other = e('text',{class:'hv-t'},'Other');
+  const count = e('text',{class:'hv-n'},'121 of 125 done');
+  const graph = e('svg',{class:'hv-svg'},e('path',{class:'hv-cell','data-c':'-1'},hub),userCell,otherCell,
+    e('text',{class:'hv-t'},'Coordinator'),count,user,e('text',{class:'hv-n'},'1/1'),other,e('text',{class:'hv-n'},'1/1'));
+  const bee = e('button',{'data-n':'s2-od-1',class:'hv-bee',title:'@s2-od-1 · Review schema · Waiting on @coordinator'},
+    e('span',{class:'hv-nm'},'s2-od-1'));
+  const button = e('button',{id:'gview-hive','data-gview':'hive'},'Hive');
+  const key = e('span',{},e('i',{class:'hv-km'}),'Message just sent');
+  const card = e('b',{},'Other'), note = e('span',{},'Working');
+  f.elements.board.append(button,e('div',{class:'hv','data-size':'full'},graph,bee,e('div',{class:'hv-key'},key),e('div',{class:'hv-cht'},card,note)));
+  const dict = JSON.parse(fs.readFileSync(new URL('../runtime/translations.json',import.meta.url),'utf8'));
+  const api = f.install(dict);
+  f.window.SwarmHive.update({members:[],messages:[],plan:{threads:[{title:'Other',tasks:['s2-od-1']}]}});
+  await nextTurn();
+  assert.equal(button.textContent,'蜂巢图');
+  assert.equal(button.getAttribute('data-gview'),'hive');
+  assert.equal(key.textContent,'刚发出的留言');
+  assert.equal(hub.textContent,'协调员 · 已完成 121 / 125 项任务');
+  assert.equal(user.textContent,'Other');
+  assert.equal(other.textContent,'其他');
+  assert.equal(card.textContent,'Other');
+  assert.equal(note.textContent,'Working');
+  assert.equal(userCell.textContent,'Other · 已完成 1 / 1 项任务 · @s2-od-1');
+  assert.equal(otherCell.textContent,'其他 · 已完成 1 / 1 项任务 · @s2-od-2');
+  assert.equal(bee.getAttribute('title'),'@s2-od-1 · Review schema · 正在等待 @协调员');
+  assert.equal(bee.getAttribute('data-n'),'s2-od-1');
+  count.textContent = '4 of 125 done';
+  await f.mutate([]);
+  assert.equal(count.textContent,'已完成 4 / 125 项任务');
+  api.uninstall();
+  assert.equal(other.textContent,'Other');
+  assert.equal(userCell.textContent,'Other · 1/1 done · @s2-od-1');
+  assert.equal(count.textContent,'4 of 125 done');
 });

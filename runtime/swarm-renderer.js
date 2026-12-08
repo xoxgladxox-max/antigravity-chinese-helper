@@ -33,6 +33,11 @@
     if (!match) return raw;
     return phrase(key,Object.fromEntries(names.map((name,index) => [name,match[index+1]])),raw);
   }
+  const gifFrameSummary = raw => template(raw,/^(\d+) frames? · (.+)$/,'{count} frames · {size}',['count','size']);
+  function gifReplayLabel(raw) {
+    const title = /^(.*) graph replay$/.exec(raw)?.[1];
+    return raw === 'Exported swarm graph replay' || !title ? exact(raw) : phrase('{title} graph replay',{title},raw);
+  }
   function duration(raw) {
     for (const [pattern,key,names] of [
       [/^(\d+)s$/,'{seconds}s',['seconds']],
@@ -52,7 +57,8 @@
       'Needs you':'needs','Waiting on @coordinator':'waiting',Stuck:'stuck','Nothing waiting':'none_waiting',
       'Nothing stuck':'none_stuck','Nothing needs you':'none_needs' };
     const custom = window.SwarmHive?.viewCopy?.ui;
-    if (custom && own(keys,raw) && custom[keys[raw]]) return raw;
+    // A narrator can supply a caption identical to a different built-in label.
+    if (custom && (own(keys,raw) && custom[keys[raw]] || Object.values(custom).includes(raw))) return raw;
     if (/^\+\d+ more$/.test(raw)) return custom?.more ? raw : template(raw,/^\+(\d+) more$/,'+{count} more',['count']);
     return exact(raw);
   }
@@ -278,6 +284,77 @@
     else if (name && (prefix === name || prefix.startsWith(name+' · '))) prefix = memberName(name)+prefix.slice(name.length);
     return prefix+' · '+exact(match[2])+' · '+phrase('{count} posts',{count:match[3]},match[3]+' posts')+'\n'+exact(match[4]);
   }
+  // The hub and the synthetic cells have fixed names. Every plan/narrator
+  // thread keeps its own title, including a real thread named "Other" or "Done".
+  let hiveThreadSource, nativeThreadCount = 0;
+  function hiveCellLabel(raw,cell) {
+    const slot = cell?.getAttribute('data-c');
+    if (slot == null) return raw;
+    if (slot === '-1') return raw === 'Coordinator' ? exact(raw) : raw;
+    if (!snapshot) return raw;
+    const view = snapshot.view?.json, threads = (view ?? snapshot.plan)?.threads;
+    if (threads !== hiveThreadSource) {
+      hiveThreadSource = threads;
+      nativeThreadCount = Array.isArray(threads) ? Math.min(400,threads.filter(t =>
+        t?.title && Array.isArray(view ? t.workstreams : t.tasks)).length) : 0;
+    }
+    if (nativeThreadCount) return Number(slot) === nativeThreadCount && raw === 'Other' ? exact(raw) : raw;
+    return ['Working','Waiting','Resting','Done'].includes(raw) ? exact(raw) : raw;
+  }
+  function hiveCellTip(raw,cell) {
+    const match = /^([\s\S]+) · (\d+ of \d+ done|\d+\/\d+ done|\d+|no tasks)(?: · ([\s\S]+))?$/.exec(raw);
+    if (!match) return raw;
+    const title = hiveCellLabel(match[1],cell);
+    let tail = match[3];
+    if (tail) tail = cell.getAttribute('data-c') === '-1'
+      ? window.SwarmHive?.viewCopy?.ui?.needs ? tail : exact(tail)
+      : tail.replace(/@coordinator(?=,|\s|$)/g,() => '@'+hiveMember('coordinator'));
+    return [title,hiveCount(match[2]),tail].filter(Boolean).join(' · ');
+  }
+  function hiveCount(raw) {
+    const done = /^(\d+)(?: of |\/)(\d+) done$/.exec(raw);
+    if (done) return phrase('{done} of {total} tasks done',{done:done[1],total:done[2]},raw);
+    const count = /^(\d+) (bees?|working|waiting|stuck|done)$/.exec(raw);
+    return count ? phrase('{count} '+(count[2] === 'bee' ? 'bees' : count[2]),{count:count[1]},raw) : exact(raw);
+  }
+  function hiveStatus(raw,element) {
+    if (element?.matches('.needs') && window.SwarmHive?.viewCopy?.ui?.needs) return raw;
+    const work = /^Working for @(.+)$/.exec(raw);
+    if (work) return phrase('Working for @{name}',{name:hiveMember(work[1])},raw);
+    const waiting = waitingLabel(raw);
+    return waiting === raw ? exact(raw) : waiting;
+  }
+  function hiveBeeTip(raw,element) {
+    const name = element.getAttribute('data-n');
+    if (!name || !raw.startsWith('@'+name+' · ')) return raw;
+    const parts = raw.slice(name.length+4).split(' · ');
+    const status = hiveStatus(parts.pop(),element);
+    if (parts.length === 1 && parts[0] === 'Task' && isFallbackTask(name)) parts[0] = exact('Task');
+    return ['@'+hiveMember(name), ...parts, status].join(' · ');
+  }
+  // Native writes one SVG title per cell, followed by a separate layer of
+  // visible text rows. Associate each consecutive group of title rows with its
+  // cell once per scan; the hub has a title row only at full size.
+  function hiveTitleRows(nodes) {
+    for (const svg of doc.querySelectorAll('.hv-svg')) {
+      const size = svg.closest('.hv')?.getAttribute('data-size');
+      if (size !== 'full' && size !== 'mid') continue;
+      const cells = [...svg.querySelectorAll('.hv-cell')].filter(cell => size === 'full' || cell.getAttribute('data-c') !== '-1');
+      const groups = [];
+      let group = [];
+      for (const element of svg.querySelectorAll('.hv-t,.hv-n')) {
+        if (element.matches('.hv-t')) group.push(element);
+        else if (group.length) { groups.push(group); group = []; }
+      }
+      if (cells.length !== groups.length) continue;
+      groups.forEach((rows,index) => {
+        // Fixed cell labels are a single word; longer labels are user prose.
+        if (rows.length !== 1) return;
+        const element = rows[0], node = element.childNodes[0];
+        if (node?.nodeType === 3) nodes.set(node,{element,project:raw => hiveCellLabel(raw,cells[index])});
+      });
+    }
+  }
   function graphTip(raw, element) {
     const direct = /^([\s\S]+) → ([\s\S]+): (\d+) direct$/.exec(raw);
     const edge = /^([\s\S]+) → ([\s\S]+): (\d+) direct, (\d+) via @all$/.exec(raw);
@@ -353,7 +430,7 @@
     if (failed) return phrase('{name}: last step failed ({reason})',{name:failed[1],reason:exact(failed[2])},raw);
     const stuck = /^([\s\S]+): no progress, and not waiting on the board(?: for ([\dhms ]+))?$/.exec(raw);
     if (stuck) return phrase('{name}: no progress, and not waiting on the board',{name:stuck[1]},stuck[1]+': no progress, and not waiting on the board')+
-      (stuck[2] ? phrase(' for {duration}',{duration:duration(stuck[2])},' for '+stuck[2]) : '');
+      (stuck[2] ? phrase('for {duration}',{duration:duration(stuck[2])},' for '+stuck[2]) : '');
     return raw;
   }
   function earlierPostsText(raw) {
@@ -374,6 +451,8 @@
     if (remote) return phrase('{name} runs on {machine}; open it there.',{name:remote.name,machine:remote.owner?.label || exact('another machine')},raw);
     for (const [pattern,key,names] of [
       [/^Post #(\d+) was not found$/,'Post #{sequence} was not found',['sequence']],
+      [/^Exported (.+) \((\d+) frames?, (.+)\)$/,'Exported {filename} ({count} frames, {size})',['filename','count','size']],
+      [/^GIF ready \((\d+) frames?, (.+)\) — right-click image to save\.$/,'GIF ready ({count} frames, {size}) — right-click image to save.',['count','size']],
       [/^Copied "([\s\S]*)"\. Paste it in the chat\.$/,'Copied "{text}". Paste it in the chat.',['text']],
       [/^Type "([\s\S]*)" in the chat\.$/,'Type "{text}" in the chat.',['text']],
       [/^Opening ([\s\S]*)'s conversation needs the app\.$/,"Opening {name}'s conversation needs the app.",['name']],
@@ -437,8 +516,7 @@
     return raw.startsWith(prefix+', ') ? translated+raw.slice(prefix.length) : raw;
   }
 
-  // Only native interface slots opt in. Names, prose, task titles, model names,
-  // raw files, and the narrator's document never enter this selector list.
+  // Match native UI slots; authored prose, file contents and routing values stay original.
   const textRules = [];
   const texts = (selector,project = exact) => textRules.push({selector,project});
   texts('head > title,#loading .loading-caption,#live-label,#tabbtn-overview,#tabbtn-feed,#tabbtn-members,#tabbtn-graph,#tabbtn-raw,'+
@@ -447,7 +525,7 @@
     '#raw-copy-label,#feed .msg-more,#feed .msg-note,#feed .divider,#feed [data-clear-filters],'+
     '.o2-doneempty,.o2-tprog.rev,.o2-msec > span,.o2-mret > span,.o2-onb-h,.o2-onb-steps > li > div > b,.o2-onb-steps > li > div > span,'+
     '.o2-onb-wait .animate-shimmer-text,.o2-m.all > span,.o2-mtag[data-testid="swarm-member-channels"]');
-  texts('#swarm-title',(raw) => snapshot && !snapshot.title && raw === 'Untitled swarm' ? exact(raw) : raw);
+  texts('#swarm-title',raw => snapshot && !snapshot.title && raw === 'Untitled swarm' ? exact(raw) : raw);
   texts('#f-agent > option,#f-mention > option,#f-channel > option',filterOption);
   texts('#channel-tabs [data-channel=""]',exact);
   texts('#channel-tabs [data-channel="main"]',raw => raw === '#main' ? '#'+exact('main') : raw);
@@ -456,13 +534,17 @@
     '#replay-caption .msg-head .msg-author,#replay-caption .msg-head .msg-to > span',memberLabel);
   texts('#ov-label .ov-label-text,#ov-status .badge,#ov-status .ov-fresh,#ov-notice,#ov-ack',overviewText);
   texts('#ov-system .ov-sys-text',systemText);
+  texts('.o2-sttop > b');
   texts('#feed .feed-empty-title,#feed .feed-empty > div,#feed [data-load-earlier]',earlierPostsText);
   texts('#toast',toastText);
   texts('#replay-label,#replay-label > b',replayText);
   texts('#raw-meta .size',raw => template(raw,/^([\s\S]*?) · (\d+) lines?$/,'{size} · {count} lines',['size','count']));
   texts('#raw',raw => {
-    const kind = doc.querySelector('.raw-btn.on')?.getAttribute('data-raw');
-    return snapshot && kind && !snapshot.raw?.[kind] && raw === '(empty)' ? exact(raw) : raw;
+    // Both placeholders are drawn with a zero-byte size. A real file can
+    // contain their literal text, even when the snapshot omitted its raw data.
+    if (raw !== '(empty)' && raw !== 'Loading…') return raw;
+    const size = doc.querySelector('#raw-meta .size')?.textContent || '';
+    return /^· 0 B(?:$| · )/.test(size) ? exact(raw) : raw;
   });
   texts('.o2-h,.o2-lb > b,.o2-runh > b,.o2-glbl,.o2-none,.o2-more,.o2-btn,.o2-rtag,.o2-thn > span,.o2-tvh > b',ui);
   texts('.o2-progt,.o2-progt > b,.o2-pchip,.o2-qhdr,.o2-rmeta,.o2-tvmeta,.o2-tvpos,[data-testid="swarm-member-seen"]',countText);
@@ -475,6 +557,20 @@
   texts('.o2-lb > p',leadNow);
   texts('.o2-mrow.coord .o2-mauth,.o2-who',raw => raw === '@coordinator' ? '@'+exact('coordinator') : raw);
   texts('.o2-wchip > span',(raw,element) => nativeAttribute(element.parentElement,'title') === '@coordinator' && raw === 'coordinator' ? exact('coordinator') : raw);
+  texts('#gview-hive,#gview-mentions,.hv-key > span,.hv-re,#gif-modal-open,.gif-modal-hint');
+  texts('.hv-cht > b',(raw,el) => hiveCellLabel(raw,el.closest('.hv')?.querySelector('.hv-cell.sel')));
+  texts('.hv-rh > i',(raw,el) => {
+    const name = el.closest('.hv-row')?.getAttribute('data-n');
+    return name === 'coordinator' && raw === 'Coordinator' || raw === 'Task' && isFallbackTask(name) ? exact(raw) : raw;
+  });
+  texts('.hv-rl',(raw,el) => memberText(raw,el.closest('.hv-row')?.getAttribute('data-n')));
+  texts('.hv-cc,.hv-sum > span',hiveCount);
+  texts('.hv-n',(raw,el) => el.matches('.warn') && window.SwarmHive?.viewCopy?.ui?.needs ? raw : hiveCount(raw));
+  texts('.hv-rs',hiveStatus);
+  texts('.hv-nm,.hv-rh > b',raw => raw.replace(/^(@?)coordinator$/,(_,prefix) => prefix+hiveMember('coordinator')));
+  texts('.hv-cell > title',(raw,element) => hiveCellTip(raw,element.parentElement));
+  texts('#graph-export-gif-label',raw => raw.startsWith('Exporting ') ? template(raw,/^Exporting (\d+)%$/,'Exporting {percent}%',['percent']) : exact(raw));
+  texts('#gif-modal-meta',gifFrameSummary);
   texts('#graph .node .node-label',(raw,element) => {
     const conv = element.closest('.node')?.getAttribute('data-conv');
     const member = members().find(value => value.conversation_id === conv);
@@ -521,7 +617,15 @@
     return prefix && raw.startsWith(prefix) ? '#'+message.seq+' · '+memberName(message.agent)+' · '+raw.slice(prefix.length) : raw;
   });
   texts('#graph title',graphTip);
+  attrs('#tab-graph .segmented,#gview-hive,#gview-mentions,#graph-export-gif,#gif-modal-close,.hv-zoom,.hv-zoom button,.hv-svg,.hv-ch [data-hvx]');
+  attrs('#gif-modal-img',['alt'],gifReplayLabel);
+  attrs('.hv-bee',['title','aria-label'],hiveBeeTip);
+  attrs('.hv-row',['title'],(raw,element) => {
+    const n = element.getAttribute('data-n');
+    return raw === 'Open @'+n ? phrase('Open @{name}',{name:hiveMember(n)},raw) : raw;
+  });
   attrs('#ov-status .badge,#ov-status .ov-fresh',['title'],overviewTip);
+  attrs('.o2-sttag',['title'],raw => template(raw,/^Go to #(\d+) on the Board$/,'Go to #{sequence} on the Board',['sequence']));
   attrs('.o2-src',['title'],sourceTip);
   attrs('[data-testid="swarm-member-owner"]',['title'],raw => template(raw,/^Runs on ([\s\S]*)$/,'Runs on {machine}',['machine']));
   attrs('.o2-tprog',['title'],raw => template(raw,/^([\s\S]*) done$/,'{label} done',['label']));
@@ -558,6 +662,57 @@
       if (current !== translated) element.setAttribute(name,translated);
     }
   }
+
+  // The sandboxed board hands the GIF to its own same-origin blank popup.
+  // Keep the native popup, blob, download attributes and automatic click.
+  const gifPreviews = new Map(), nativeOpen = window.open;
+  function observeGifPreview(popup) {
+    const preview = popup.document;
+    if (preview.URL !== 'about:blank' || gifPreviews.has(popup)) return;
+    let filename;
+    const text = (element,project) => {
+      for (const node of element?.childNodes ?? []) if (node.nodeType === 3) patchText(node,project,element);
+    };
+    const fixedCopy = (element,original,key) => text(element,raw => raw === original ? phrase(key,{filename},raw) : raw);
+    function scanPreview() {
+      if (stopped) return;
+      const link = preview.querySelector('body > div > a[download]'), image = preview.querySelector('body > img');
+      const href = link?.getAttribute('href');
+      const downloadName = href?.startsWith('blob:') && href === image?.getAttribute('src') ? link.getAttribute('download') : null;
+      filename ??= /^Exporting ([a-z0-9-]+-graph\.gif)…$/.exec(preview.title)?.[1] ??
+        (/^[a-z0-9-]+-graph\.gif$/.test(downloadName ?? '') ? downloadName : undefined);
+      if (!filename) return;
+      if (downloadName === filename) {
+        fixedCopy(link,'Download '+filename,'Download {filename}');
+        text(link.parentElement.querySelector('span'),gifFrameSummary);
+        patchAttribute(image,'alt',gifReplayLabel);
+      } else {
+        fixedCopy(preview.querySelector('title'),'Exporting '+filename+'…','Exporting {filename}…');
+        fixedCopy(preview.body,'Rendering '+filename+'…','Rendering {filename}…');
+      }
+    }
+    const previewObserver = new MutationObserver(scanPreview);
+    const stop = () => {
+      previewObserver.disconnect();
+      gifPreviews.delete(popup);
+      for (const [node] of textRecords) if (node.ownerDocument === preview) textRecords.delete(node);
+      for (const [element] of attributeRecords) if (element.ownerDocument === preview) attributeRecords.delete(element);
+    };
+    popup.addEventListener('pagehide',stop,{once:true});
+    previewObserver.observe(preview.documentElement,{subtree:true,childList:true,characterData:true});
+    gifPreviews.set(popup,{scanPreview,stop});
+  }
+  function openSwarmGifPreview(...args) {
+    const popup = Reflect.apply(nativeOpen,this,args);
+    if (!stopped && popup && args.length === 2 && args[0] === '' && args[1] === '_blank' &&
+      doc.getElementById('graph-export-gif')?.disabled) {
+      try { observeGifPreview(popup); }
+      catch { /* The native site already handles unavailable popup documents. */ }
+    }
+    return popup;
+  }
+  if (typeof nativeOpen === 'function') window.open = openSwarmGifPreview;
+
   function schedule() {
     if (stopped || queued) return;
     queued = true;
@@ -581,6 +736,7 @@
     const nodes = new Map(), attributes = new Map();
     for (const {selector,project} of textRules) for (const element of doc.querySelectorAll(selector))
       for (const node of element.childNodes) if (node.nodeType === 3) nodes.set(node,{element,project});
+    hiveTitleRows(nodes);
     for (const [node,{project,element}] of nodes) patchText(node,project,element);
     for (const {selector,names,project} of attributeRules) for (const element of doc.querySelectorAll(selector)) {
       const fields = attributes.get(element) || new Map();
@@ -592,7 +748,7 @@
     for (const [element,record] of attributeRecords) if (!element.isConnected || !record.size) attributeRecords.delete(element);
   }
   const observer = new MutationObserver(schedule);
-  observer.observe(doc.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','aria-label','placeholder']});
+  observer.observe(doc.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','aria-label','placeholder','alt']});
   const originalLang = doc.documentElement.getAttribute('lang');
   doc.documentElement.setAttribute('lang','zh-CN');
   scan();
@@ -608,13 +764,23 @@
   }
   return {
     version:VERSION,
-    refresh(nextDictionary) { if (!stopped) { setStrings(nextDictionary); scan(); } },
+    refresh(nextDictionary) {
+      if (stopped) return;
+      setStrings(nextDictionary);
+      scan();
+      for (const {scanPreview} of gifPreviews.values()) scanPreview();
+    },
     uninstall() {
       if (stopped) return;
       stopped = true; observer.disconnect();
       for (const [node,record] of textRecords) if (node.data === record.translated) node.data = record.original;
       for (const [element,record] of attributeRecords) for (const [name,value] of record)
         if (element.getAttribute(name) === value.translated) element.setAttribute(name,value.original);
+      for (const [popup,{stop}] of gifPreviews) {
+        try { popup.removeEventListener('pagehide',stop); } catch {}
+        stop();
+      }
+      if (window.open === openSwarmGifPreview) window.open = nativeOpen;
       for (const hook of hiveHooks.reverse()) if (hook.owner.update === hook.wrapper) hook.owner.update = hook.original;
       if (doc.documentElement.getAttribute('lang') === 'zh-CN') originalLang === null
         ? doc.documentElement.removeAttribute('lang') : doc.documentElement.setAttribute('lang',originalLang);

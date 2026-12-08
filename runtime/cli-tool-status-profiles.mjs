@@ -19,7 +19,8 @@ const collapseLast = hint('ctrl+o to collapse', 1, 'appendHintToLastLine');
 
 export const toolStatusProfiles = [
   {name:render + 'CollapsedSummaryToolGroup', references:[expand]},
-  {name:render + 'renderCommandOutput', references:[expand, collapseLast]},
+  {name:render + 'renderCommandOutput', references:[expand, collapseLast],
+    updatedReferences:['ctrl+o to expand','ctrl+o to collapse'].map(text => hint(text,5,'addHint'))},
   {name:render + 'CollapsedToolGroup', references:[{...expand, minimum:2}]},
   {name:render + 'CollapsedLowVerbosityGroup', references:[
     // The first value is the fallback string of a branch. The second is
@@ -45,7 +46,7 @@ export const toolStatusProfiles = [
     format('Completed (%d iterations)', cronInfo), format('Active (Triggered %d times)', cronInfo),
     format('Cancelled after %d iterations', cronInfo),
   ]},
-].map(profile => ({...profile, resolve:resolveToolStatusProfile}));
+].map(profile => ({...profile, resolve:resolveToolStatusLayouts}));
 
 const model = 'google3/third_party/jetski/cli/model/model.';
 const styleRender = 'google3/third_party/golang/charm_land/lipgloss/v/v2/lipgloss.Style.Render';
@@ -166,7 +167,6 @@ export const transcriptStatusProfiles = [
     ['AltScreenHint', '⚠ alt screen unavailable — run ssh -t', 0],
     ['AutoApproveHint', 'to auto-approve file edits',3,render + 'NewKeyHint',12],
     ['renderMarkdownUncached', '> Displayed as code block. Widen terminal to view inline.',1],
-    ['RenderRecitations','  Sources:',3,styleRender,80],
     ['ExpandedSummaryToolGroup','ctrl+o to collapse',1,render + 'appendHintToLastLine',12],
     ['stepContent','Error ID: ',1,'runtime.concatstring2',12],
     ['stepContent','Agent(',1,'runtime.concatstring3',8,-28],
@@ -184,6 +184,10 @@ export const transcriptStatusProfiles = [
     ['RenderTaskItem','failed',1,'runtime.concatstring2',20],
     ['RenderTaskItem','completed',1,'runtime.concatstring2',20],
   ].map(([owner,...args]) => renderLiteral(render + owner,...args)),
+  {name:render + 'RenderRecitations', optional:true, resolve:relocateStatusLiteralLayouts, layouts:[
+    {literals:[[0,8,3,4,'  Sources:']],verifiedCalls:[[80,styleRender]]},
+    {literals:[[0,8,2,3,'  Sources:']],verifiedCalls:[[80,styleRender]]},
+  ]},
   {name:render + 'RenderTaskItem', optional:true, resolve:relocateStatusLiteralGroup,
     literals:[[0,8,0,1,' (exit %d)',28],[0xb8,0xc0,0,1,' (exit %d)',0xd4]]},
   ...['-- INSERT --','-- VISUAL --','-- V-LINE --'].map(text =>
@@ -270,6 +274,14 @@ transcriptStatusProfiles.push(
 );
 
 /** Find the function's UI arguments together with their original consumers. */
+function resolveToolStatusLayouts(buffer, metadata, profile) {
+  try { return resolveToolStatusProfile(buffer,metadata,profile); }
+  catch (error) {
+    if (!(error instanceof CliCompatibilityError) || !profile.updatedReferences) throw error;
+    return resolveToolStatusProfile(buffer,metadata,{...profile,references:profile.updatedReferences});
+  }
+}
+
 function resolveToolStatusProfile(buffer, metadata, profile) {
   const fn = metadata.functions.get(profile.name);
   if (!fn || metadata.ambiguousFunctions?.has(fn.name)) throw new CliCompatibilityError(`CLI 工具显示入口已变化：${profile.name}`);

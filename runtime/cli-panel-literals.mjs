@@ -12,6 +12,7 @@ import { fileOffsetFor, pageAddress } from './cli-localization.mjs';
 const cli = 'google3/third_party/jetski/cli/';
 const model = cli + 'model/model.';
 const statusline = cli + 'commands/commands.(*statuslineCommand).';
+const statuslineRunner = cli + 'store/store.(*StatusLineRunner).';
 const commandOutput = cli + 'store/store.(*Manager).AddCommandOutput';
 const printAuth = cli + 'printmode/printmode.';
 
@@ -30,6 +31,12 @@ function inlinedError(name,text,namespace) {
 }
 
 const gifNotice = "GIF converted to PNG (first frame only) — models don't support animated GIFs";
+const mediaFromBytes = model + 'mediaFromBytes';
+const mediaSizeError = 'media %w: %d bytes (max %d)';
+function legacyMediaOwner(profile) {
+  return {...profile, resolve:(buffer,metadata,current) => metadata.functions.has(mediaFromBytes)
+    ? {...current,literals:[],verifiedCalls:[]} : relocateStatusLiteralGroup(buffer,metadata,current)};
+}
 const scopeLabel = model + 'PermissionsModel.scopeLabel';
 const scopeDescription = model + 'PermissionsModel.scopeDescription';
 const scopePicker = model + 'PermissionsModel.viewScopePicker';
@@ -234,8 +241,9 @@ export const cliPanelLiteralProfiles = [
     ['validateCliSettings', 'invalid settings: %s'],
   ].map(([method,text]) => inlinedError(cli+'store/store.(*Manager).'+method,text)),
   ...[
-    ['ReadMediaFile', 'media %w: %d bytes (max %d)'],
-    ['readClipboardDataDarwin', 'media %w: %d bytes (max %d)', 'image %w: %d bytes (max %d)'],
+    ['ReadMediaFile', mediaSizeError],
+    ['mediaFromBytes', mediaSizeError],
+    ['readClipboardDataDarwin', 'image %w: %d bytes (max %d)'],
     ['convertGIFToPNG', 'gif decode: %v', 'png encode: %v'],
     ['readUpload', '%s is a directory', '%s is larger than 100 MB'],
     ['startITermUpload.func1', 'upload failed: %v', 'no media files found in uploaded archive'],
@@ -245,6 +253,7 @@ export const cliPanelLiteralProfiles = [
     ['extractMediaFromTarGz', 'failed to decompress archive: %v', 'failed to read archive: %v',
       'failed to read media from archive: %v'],
   ].flatMap(([method,...texts]) => texts.map(text => inlinedError(model+method,text,panel))),
+  legacyMediaOwner(inlinedError(model+'readClipboardDataDarwin',mediaSizeError,panel)),
   {...inlinedError(model+'extractMediaFromTarGz','media too large: %s (max %s)',panel), occurrences:2},
   ...['empty file', "couldn't attach %s: %v"].map(text => ({
     name:model+'readPastedMediaFiles.func1', optional:true, resolve:relocateStatusLiteralGroup,
@@ -253,7 +262,8 @@ export const cliPanelLiteralProfiles = [
   literal(model+'extractMediaFromTarGz','Upload truncated: total media size exceeds %s limit (%d file(s) attached)',
     0,{namespace:panel,format:24}),
   ...[['ReadMediaFile',3],['readClipboardDataDarwin',1]].map(([method,register]) =>
-    literal(model+method,gifNotice,register,{namespace:panel})),
+    legacyMediaOwner(literal(model+method,gifNotice,register,{namespace:panel}))),
+  literal(mediaFromBytes,gifNotice,3,{namespace:panel}),
   {name:model+'extractMediaFromTarGz', optional:true, resolve:relocateStatusLiteralGroup,
     literals:[[0,-16,8,5,gifNotice,undefined,panel]], guards:[[-8,0x9a8810a5],[12,0x9a891108]]},
   literal(model+'validateRule','rule cannot be empty',0,{namespace:panel}),
@@ -329,6 +339,12 @@ export const cliPanelLiteralProfiles = [
       literal(name, method === 'setEnabled.func1' ? 'Statusline off.' : 'Statusline off. Run /statusline to re-enable.',
         3, {consumer:commandOutput})];
   }),
+  literal(statuslineRunner + 'recordFailure', '⚠ Statusline error:', 6),
+  literal(statuslineRunner + 'recordFailure', 'Run /statusline delete to reset, or /statusline enable to retry.', 1),
+  ...['⚠ Statusline disabled after %d consecutive failures.','Full logs at: %s','Last error: %s']
+    .map(text => literal(statuslineRunner + 'recordFailure', text, 0, {format:24})),
+  ...['marshal error: %v','command failed: %v (stderr: %s)']
+    .map(text => literal(statuslineRunner + 'run', text, 0, {format:24})),
 ];
 
 export function collectCliPluginDescriptionStrings(buffer, dictionary, metadata) {
@@ -374,6 +390,9 @@ const panelTables = [
   // All four migration previews box this one Go string for fmt.Sprintf.
   { owner:cli + 'onboarding/onboarding.', name:'formatExtensionsLabel', register:3, load:0xa90d8fe2,
     labels:['Import extensions from Gemini CLI'], namespace:'cli-ui:' },
+  {owner:cli+'commands/commands.', name:'(*skillsCommand).Execute.func1', optional:true,
+    register:3, load:0xa90d8fe2,
+    labels:['Usage:\n  /skills         List available skills\n  /skills reload  Reload skills from disk'], namespace:'cli-ui:'},
   { name:'ConversationPickerModel.renderTabBar', register:27, load:0xad400760, labels:['CLI', 'Other'] },
   // The rewind chooser copies the current row from a constant structure.
   {name:'(*RewindModel).populate', optional:true, register:2, load:0xad404450,

@@ -62,8 +62,39 @@ function clip(text, columns) {
   return result;
 }
 
+// Elide raw names before coloring so neither a grapheme nor an SGR is split.
+function middleName(text,columns) {
+  if (cliHudWidth(text) <= columns) return text;
+  const clusters = Array.from(graphemes.segment(text),item => item.segment);
+  const leftBudget = Math.floor((columns - 1) / 2);
+  let left = '', right = '', used = 0;
+  for (const cluster of clusters) {
+    if (used + clusterWidth(cluster) > leftBudget) break;
+    left += cluster;
+    used += clusterWidth(cluster);
+  }
+  for (let index = clusters.length - 1; index >= 0; index--) {
+    const cluster = clusters[index], cells = clusterWidth(cluster);
+    if (used + cells >= columns) break;
+    right = cluster + right;
+    used += cells;
+  }
+  return left + '…' + right;
+}
+
 const formatTokens = value => value >= 1e6 ? `${+(value / 1e6).toFixed(value >= 1e7 ? 0 : 1)}M`
   : value >= 1e4 ? `${Math.round(value / 1e3)}k` : value >= 1e3 ? `${+(value / 1e3).toFixed(1)}k` : String(value);
+function formatEstimatedTokens(tokens) {
+  if (tokens < 1000) return '~' + tokens;
+  const millions = tokens >= 1e6, digits = millions ? 2 : 1;
+  const value = tokens / (millions ? 1e6 : 1000), scale = 10 ** digits;
+  // Go's fmtTokens uses %.1fk / %.2fM. JS toFixed rounds exact ties up.
+  // A binary float can be a decimal half-tie only on this power-of-two grid.
+  const scaled = value * scale;
+  const roundDown = Number.isInteger(value * 2 ** (digits + 1)) && scaled % 2 === 0.5;
+  const rounded = roundDown ? Math.floor(scaled) / scale : value;
+  return '~' + rounded.toFixed(digits) + (millions ? 'M' : 'k');
+}
 const formatTotal = value => value >= 999950 ? `${(value / 1e6).toFixed(1)}M`
   : value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
 const duration = ms => {
@@ -91,28 +122,30 @@ function modelName(value,effort) {
   return suffix && suffix[1].toLowerCase() === effort.toLowerCase() ? text.slice(0,suffix.index).trimEnd() : text;
 }
 
-// Same complete-part alignment as the user's Claude Code plugin. A unit such
-// as " 文件" belongs to its value; the tab absorbs space between label/value.
-function measureColumn(rows,gap) {
+// Each matched pair of fields takes the width of its wider row.
+function partWidths(rows) {
   const count = rows[0].length;
-  if (count > 1 && rows.every(parts => parts.length === count)) {
-    return Array.from({length:count},(_,index) => Math.max(...rows.map(parts => cliHudWidth(parts[index]))))
-      .reduce((sum,width) => sum + width,0) + gap * (count - 1);
-  }
-  return Math.max(...rows.map(parts => gapWidth(parts,gap)));
+  return rows.every(parts => parts.length === count)
+    ? Array.from({length:count},(_,index) => Math.max(...rows.map(parts => cliHudWidth(parts[index]))))
+    : null;
 }
 
-function layoutColumn(rows,columns) {
-  const count = rows[0].length;
-  const aligned = count > 0 && rows.every(parts => parts.length === count);
-  const widths = aligned ? Array.from({length:count},(_,index) =>
-    Math.max(...rows.map(parts => cliHudWidth(parts[index])))) : null;
+function measureColumn(rows,gap) {
+  const widths = partWidths(rows);
+  return widths ? widths.reduce((sum,width) => sum + width,0) + gap * (widths.length - 1)
+    : Math.max(...rows.map(parts => gapWidth(parts,gap)));
+}
+
+function layoutColumn(rows,columns,align = 'left') {
+  const widths = partWidths(rows);
   return rows.map(parts => {
     const natural = widths ? widths.reduce((sum,width) => sum + width,0) : parts.reduce((sum,part) => sum + cliHudWidth(part),0);
     const between = parts.length - 1, room = Math.max(0,columns - natural);
     const line = parts.map((part,index) => {
-      const spare = widths ? widths[index] - cliHudWidth(part) : 0;
-      const fitted = part.includes(FLEX) ? part.replace(FLEX,' '.repeat(1 + spare)) : part + ' '.repeat(spare);
+      const padding = ' '.repeat(widths ? widths[index] - cliHudWidth(part) : 0);
+      // Anchored labels stay at the left edge. Other fields align as a whole.
+      const fitted = part.includes(FLEX) ? part.replace(FLEX,' ' + padding)
+        : align === 'right' ? padding + part : part + padding;
       return (index && between ? ' '.repeat(Math.floor(room / between) + (index <= room % between ? 1 : 0)) : '') + fitted;
     }).join('');
     return fit(line,columns);
@@ -126,15 +159,15 @@ function smallNumber(value,precision = 3) {
   return String(+value.toPrecision(precision));
 }
 
-function metric(value,child,color,format,childFormat = format) {
-  return figure(value,color,format) + (child === undefined ? '' : light('(') + figure(child,color,childFormat) + light(')'));
+function metric(value,child,color,format,childFormat = format,childColor = color) {
+  return figure(value,color,format) + (child === undefined ? '' : light(' (') + figure(child,childColor,childFormat) + light(')'));
 }
 
 function speedParts(s,sub,level = 0) {
   const tokenFormat = level < 2 ? formatTotal : level < 4 ? formatTokens : value => smallNumber(value,level === 4 ? 3 : 2);
   const childFormat = level === 1 ? formatTokens : tokenFormat;
   const speedFormat = level < 5 ? value => value.toFixed(1) : value => String(Math.round(value));
-  const titles = level >= 3 ? ['入','出','TPS'] : level >= 2 ? ['输入','输出','TPS'] : ['输入 ','输出 ','TPS '];
+  const titles = level >= 3 ? ['入 ','出 ','TPS '] : ['输入 ','输出 ','TPS '];
   return [
     label(titles[0]) + metric(s.input,sub?.inputTokens,blue,tokenFormat,childFormat),
     label(titles[1]) + metric(s.output,sub?.outputTokens,magenta,tokenFormat,childFormat),
@@ -142,15 +175,22 @@ function speedParts(s,sub,level = 0) {
   ];
 }
 
-function contextPart(context,columns) {
+function contextMeter(context) {
   const {used,window,compactAt} = context ?? {};
   const pressure = used / (numeric(compactAt) && compactAt > 0 ? compactAt : window || 1);
   const fill = pressure < 0.6 ? green : pressure < 0.85 ? yellow : red;
-  let reading = label('上下文 ') + figure(used,fill,value => (context?.isEstimate ? '~' : '') + formatTokens(value));
-  let capacity = figure(window,softBlue,formatTokens);
-  const cells = columns - cliHudWidth(reading) - cliHudWidth(capacity) - 2;
-  if (cells < 4 || !numeric(used) || !numeric(window) || window === 0) {
-    const room = columns - cliHudWidth(reading) - cliHudWidth(capacity);
+  const reading = label('上下文 ') + figure(used,fill,context?.isEstimate ? formatEstimatedTokens : formatTokens);
+  const capacity = figure(window,softBlue,formatTokens);
+  return {reading,capacity,fill,used,window,compactAt,
+    hasBar:numeric(used) && numeric(window) && window > 0,
+    labelWidth:cliHudWidth(reading) + cliHudWidth(capacity)};
+}
+
+function contextPart(meter,columns) {
+  const {reading,capacity,fill,used,window,compactAt} = meter;
+  const cells = columns - meter.labelWidth - 2;
+  if (cells < 4 || !meter.hasBar) {
+    const room = columns - meter.labelWidth;
     return room > 0 ? reading + ' '.repeat(room) + capacity : fit(reading + label('/') + capacity,columns);
   }
   const filled = Math.min(cells,Math.round(used / window * cells));
@@ -170,7 +210,7 @@ function editParts(s) {
   const files = Array.isArray(s.edits?.files) ? s.edits.files.length : s.edits?.files;
   return [
     label('改动') + FLEX + figure(files,blue) + label(' 文件'),
-    figure(s.edits?.added,green,value => '+' + value) + FLEX +
+    figure(s.edits?.added,green,value => '+' + value) + ' ' +
       figure(s.edits?.removed,red,value => '-' + value) + label(' 行'),
   ];
 }
@@ -181,11 +221,11 @@ function workParts(s,sub,level = 0) {
   const color = rate => rate >= 80 ? green : rate >= 50 ? yellow : red;
   const precision = level < 3 ? 2 : level === 3 ? 1 : 0;
   const childPrecision = level === 0 ? 2 : level === 1 || level === 3 ? 1 : 0;
-  const cache = figure(hit,color(hit),value => value.toFixed(precision) + '%') +
-    (childHit === undefined ? '' : light('(') + figure(childHit,color(childHit),value => value.toFixed(childPrecision) + '%') + light(')'));
+  const cache = metric(hit,childHit,color(hit),value => value.toFixed(precision) + '%',
+    value => value.toFixed(childPrecision) + '%',color(childHit));
   return [
     label('活跃') + FLEX + figure(s.activeMs,s.isActive ? cyan : softBlue,duration),
-    label('缓存') + FLEX + cache,
+    label('缓存 ') + cache,
   ];
 }
 
@@ -196,67 +236,80 @@ function quotaParts(title,window,now,compact = false) {
   return parts;
 }
 
-function chooseColumn(candidates,columns) {
-  // Try progressively tighter forms inside this column, without reserving
-  // invisible child slots or clipping the final TPS/cache value away.
-  return candidates.find(({rows,gap}) => measureColumn(rows,gap) <= columns) ?? candidates.at(-1);
-}
-
-/** Original Claude-style cells; child values fit the parent column envelope. */
+/** Both rows share a content-sized grid measured in terminal cells. */
 export function renderCliHud(snapshot = {},{columns = process.stdout.columns || 160} = {}) {
   const limit = Number.isFinite(columns) ? Math.max(0,Math.floor(columns)) : 160, s = snapshot;
-  const effort = name(s.effort), header = magenta(modelName(s.model,effort) || '—') +
-    (effort ? ' ' + paint(EFFORT_COLORS[effort] || '96')(effort) : '') + (s.fastMode ? yellow(' ⚡fast') : '');
-  const seconds = value => (value / 1000).toFixed(1) + 's';
-  const model = [[header],[label('首字时间'),figure(s.ttftMs,cyan,seconds)]];
-  const edits = editParts(s), work = workParts(s,undefined);
-  const project = [[label('项目 ') + sky(name(s.project) || '—')],[label('分支 ') + green(name(s.branch) || '—')]];
-  const quota = [quotaParts('5h',s.quota?.fiveHour,s.now ?? Date.now()),quotaParts('周',s.quota?.weekly,s.now ?? Date.now())];
-  const speeds = speedParts(s,undefined);
-  const contextMinimum = 7 + (numeric(s.context?.used) ? formatTokens(s.context.used).length : 1) + 20 +
-    (numeric(s.context?.window) ? formatTokens(s.context.window).length : 1) + 2;
-  const widths = {
-    model:Math.min(30,Math.max(20,measureColumn(model,1))),
-    context:Math.max(40,contextMinimum,gapWidth(speeds,4)),
-    changes:measureColumn([edits,work],6),
-    project:Math.min(30,measureColumn(project,1)),
+  const sub = limit >= 150 ? s.subagentMetrics ?? undefined : undefined;
+  const effort = name(s.effort), model = modelName(s.model,effort) || '—';
+  const mode = [paint(EFFORT_COLORS[effort] || '96')(effort),s.fastMode ? yellow('⚡fast') : ''].filter(Boolean).join(' ');
+  const modeSuffix = mode ? ' ' + mode : '', modeWidth = cliHudWidth(modeSuffix);
+  const latency = label('首字 ') + metric(s.ttftMs,sub?.ttftMs,cyan,value => (value / 1000).toFixed(1) + 's');
+  const modelRows = text => [[magenta(text) + modeSuffix],[latency]];
+  const project = name(s.project) || '—', branch = name(s.branch) || '—';
+  const projectRows = room => [[label('项目'),sky(middleName(project,room))],[label('分支'),green(middleName(branch,room))]];
+  const now = s.now ?? Date.now();
+  const quotaRows = compact => [quotaParts('5h',s.quota?.fiveHour,now,compact),quotaParts('周',s.quota?.weekly,now,compact)];
+  const quota = quotaRows(false);
+  const edits = editParts(s);
+  const changes = Array.from({length:5},(_,level) => {
+    const rows = [edits,workParts(s,sub,level)];
+    return {rows,width:measureColumn(rows,level ? 1 : 2)};
+  });
+  const speeds = Array.from({length:6},(_,level) => {
+    const parts = speedParts(s,sub,level);
+    return {parts,width:gapWidth(parts,level ? 1 : 4)};
+  });
+  const context = contextMeter(s.context);
+  const contextMinimum = context.labelWidth + 1;
+  const projectLabelWidth = cliHudWidth('项目 ');
+  const preferred = {
+    model:measureColumn(modelRows(model),0),
+    context:Math.max(context.hasBar ? context.labelWidth + 2 + 20 : contextMinimum,speeds[0].width),
+    changes:changes[0].width,
+    project:projectLabelWidth + Math.max(cliHudWidth(project),cliHudWidth(branch)),
     quota:measureColumn(quota,2),
   };
-  let keys = ['model','context','changes','project','quota'];
-  const total = () => keys.reduce((sum,key) => sum + widths[key],0) + (keys.length - 1) * 4;
-  if (total() > limit && limit >= 150) keys = keys.filter(key => key !== 'project');
-  if (total() > limit) widths.context = Math.min(widths.context,32);
-  if (total() > limit) widths.changes = measureColumn([edits,work],3);
-  if (total() > limit) keys = keys.filter(key => key !== 'project');
-  if (total() > limit) widths.model = Math.min(widths.model,12);
-  if (total() > limit) keys = keys.filter(key => key !== 'changes');
-  if (total() > limit) keys = keys.filter(key => key !== 'model');
-  let compactQuota = false;
-  if (total() > limit) { widths.quota = Math.min(widths.quota,14); compactQuota = true; }
-  if (total() > limit) widths.context = Math.max(0,limit - widths.quota - 4);
-  if (limit < widths.quota + 4) { keys = ['quota']; widths.quota = limit; compactQuota = true; }
-  const sub = limit >= 150 ? s.subagentMetrics ?? undefined : undefined;
+  const separator = light(' 丨 '), separatorWidth = cliHudWidth(separator);
+  const keys = Object.keys(preferred);
+  let widths;
+  // Rebudget after hiding a group: the remaining groups can reclaim its space.
+  for (const optional of ['project','changes','model',null]) {
+    widths = {...preferred};
+    let excess = keys.reduce((sum,key) => sum + widths[key],(keys.length - 1) * separatorWidth) - limit;
+    const shrink = (key,minimum) => {
+      if (excess <= 0 || !keys.includes(key)) return;
+      const take = Math.min(excess,Math.max(0,widths[key] - minimum));
+      widths[key] -= take;
+      excess -= take;
+    };
+    shrink('context',Math.max(contextMinimum,gapWidth(speeds[0].parts,1)));
+    shrink('project',projectLabelWidth + 5);
+    shrink('model',Math.max(cliHudWidth(latency),modeWidth + 5));
+    shrink('changes',Math.min(...changes.map(form => form.width)));
+    shrink('context',Math.max(contextMinimum,Math.min(...speeds.map(form => form.width))));
+    if (excess <= 0 || !optional) break;
+    keys.splice(keys.indexOf(optional),1);
+  }
+  let quotaDisplay = quota;
+  if (keys.length === 2 && widths.context + separatorWidth + widths.quota > limit) {
+    const available = limit - separatorWidth - widths.quota;
+    if (available < contextMinimum) {
+      quotaDisplay = quotaRows(true);
+      widths.quota = Math.min(limit,measureColumn(quotaDisplay,1));
+    }
+    widths.context = Math.max(0,limit - separatorWidth - widths.quota);
+    if (!widths.context) keys.shift();
+  }
   const rendered = keys.map(key => {
     const width = widths[key];
-    if (key === 'model') {
-      const rounded = value => Math.round(value / 1000) + 's';
-      const candidates = [[seconds,seconds],[seconds,rounded],[rounded,rounded]].map(([format,childFormat]) => ({
-        rows:[[header],[label('首字时间'),metric(s.ttftMs,sub?.ttftMs,cyan,format,childFormat)]],gap:1,
-      }));
-      return layoutColumn(chooseColumn(candidates,width).rows,width);
-    }
+    if (key === 'model') return layoutColumn(modelRows(middleName(model,width - modeWidth)),width);
+    if (key === 'project') return layoutColumn(projectRows(width - projectLabelWidth),width);
+    if (key === 'changes') return layoutColumn(changes.find(form => form.width <= width).rows,width,'right');
     if (key === 'context') {
-      const top = contextPart(s.context,width);
-      const candidates = Array.from({length:6},(_,level) => ({rows:[[top],speedParts(s,sub,level)],gap:level ? 1 : 4}));
-      return layoutColumn(chooseColumn(candidates,width).rows,width);
+      const form = speeds.find(({parts}) => gapWidth(parts,1) <= width) ?? speeds.at(-1);
+      return layoutColumn([[contextPart(context,width)],form.parts],width);
     }
-    if (key === 'changes') {
-      const candidates = Array.from({length:5},(_,level) => ({rows:[edits,workParts(s,sub,level)],gap:level ? 1 : 6}));
-      return layoutColumn(chooseColumn(candidates,width).rows,width);
-    }
-    if (key === 'project') return layoutColumn(project,width);
-    return layoutColumn([quotaParts('5h',s.quota?.fiveHour,s.now ?? Date.now(),compactQuota),
-      quotaParts('周',s.quota?.weekly,s.now ?? Date.now(),compactQuota)],width);
+    return layoutColumn(quotaDisplay,width);
   });
-  return [0,1].map(row => rendered.map(cell => cell[row]).join(light(' 丨 '))).join('\n');
+  return [0,1].map(row => rendered.map(cell => cell[row]).join(separator)).join('\n');
 }

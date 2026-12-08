@@ -176,7 +176,7 @@ export function collectCliDisplayStrings(buffer, dictionary, metadata = inspectN
 // Built-in local and remote setting options. Saved JSON values may have
 // different addresses from the labels selected for display.
 const settingDisplayValues = [
-  'terminal', 'light', 'solarized light', 'colorblind-friendly light', 'dark',
+  'terminal', 'adaptive', 'light', 'solarized light', 'colorblind-friendly light', 'dark',
   'solarized dark', 'colorblind-friendly dark', 'tokyo night',
   'full screen (altscreen)', 'native terminal (inline)',
   'fast', 'medium', 'slow', 'off', 'on', 'default', 'vim',
@@ -217,6 +217,7 @@ const dynamicSettingHints = [
   'Queue until after the current turn.',
   'Send into the current turn; the agent reads it after its current step.',
 ];
+const adaptiveSettingHint = "Follows the terminal's background: draws with Color Scheme › Light while it is light and Color Scheme › Dark while it is dark, and switches when the terminal's theme does.";
 
 // Only the equality branch selects a built-in option. It loads adjacent Go
 // string fields (Value, Label) from the same option and uses Label when set.
@@ -261,10 +262,33 @@ function findSettingOptionListSites(buffer, renderer, policy, concat, render) {
   const calls = (at, fn) => branchTarget(word(at), renderer.rva + at) === fn.rva;
   const stackLoad = (at, register) => ((word(at) & 0xffc003ff) >>> 0) === ((0xf9400360 | register) >>> 0);
   const matches = [];
+  const direct = [];
   for (let at = 0x4c; at + 0x2a0 <= renderer.size; at += 4) {
     // The policy receives Value. Both styled rows then pass the separately
     // selected label as X1/X2 to concatstring2.
     if (!calls(at, policy)) continue;
+    // New rows select a label once, then append the admin marker only on
+    // the disabled path. Translate the label before the two paths merge.
+    if (word(at - 0x3c) === 0xa9400b61 && word(at - 0x30) === 0xa9401b63 &&
+        word(at - 0x10) === 0x9a861105 && word(at - 8) === 0x9a8910e5 &&
+        word(at + 12) === 0x37000080 && word(at + 24) === 0x14000008 &&
+        word(at + 28) === 0xaa1f03e0 && calls(at + 52, concat) &&
+        sameStackSlot(word(at - 12), 5, word(at + 16), 1) &&
+        sameStackSlot(word(at - 12), 5, word(at + 36), 2) &&
+        sameStackSlot(word(at - 4), 5, word(at + 20), 0) &&
+        sameStackSlot(word(at - 4), 5, word(at + 32), 1)) {
+      direct.push([
+        {offset:at + 20, pointerRegister:0, lengthRegister:1},
+        {offset:at + 36, pointerRegister:1, lengthRegister:2},
+      ].map(site => {
+        const fileOffset = renderer.fileOffset + site.offset;
+        return {functionName:renderer.name, rva:renderer.rva + site.offset, fileOffset,
+          word:word(site.offset), pointerRegister:site.pointerRegister, lengthRegister:site.lengthRegister,
+          replayFirst:true, contextFileOffset:renderer.fileOffset + at - 0x3c,
+          originalContext:Buffer.from(buffer.subarray(renderer.fileOffset + at - 0x3c, renderer.fileOffset + at + 40))};
+      }));
+      continue;
+    }
     const splitStackLoad = (offset, register) => ((word(offset) & 0xffc003ff) >>> 0) === ((0xf94003e0 | register) >>> 0);
     const updated = word(at - 0x3c) === 0xa9400b61 && word(at - 0x30) === 0xa9401b63 &&
       word(at + 4) === 0x37000080 && word(at + 0x3c) === 0x54000f21;
@@ -281,6 +305,7 @@ function findSettingOptionListSites(buffer, renderer, policy, concat, render) {
         word(regular - 8) !== 0xaa0003e1 || word(regular - 4) !== 0xaa1f03e0) continue;
     matches.push([focused, regular]);
   }
+  if (direct.length) return direct.length === 1 && matches.length === 0 ? direct[0] : [];
   if (matches.length !== 1) return [];
   // concatstring2 uses only X0–X4 and overwrites its scratch registers; the
   // row reloads all other live values before formatting and writing the cell.
@@ -292,6 +317,12 @@ function findSettingOptionListSites(buffer, renderer, policy, concat, render) {
   });
 }
 
+function sameStackSlot(store, sourceRegister, load, destinationRegister) {
+  return ((store & 0xffc003ff) >>> 0) === (0xf90003e0 + sourceRegister) &&
+    ((load & 0xffc003ff) >>> 0) === (0xf94003e0 + destinationRegister) &&
+    (store & 0x003ffc00) === (load & 0x003ffc00);
+}
+
 function findGroupedSettingSummarySites(buffer, metadata, renderer) {
   const concat = uniqueFunction(metadata, 'runtime.concatstring2');
   const spaced = uniqueFunction(metadata, 'runtime.concatstring3');
@@ -300,29 +331,66 @@ function findGroupedSettingSummarySites(buffer, metadata, renderer) {
   const calls = (at, fn) => branchTarget(word(at), renderer.rva + at) === fn.rva;
   const suffix = Buffer.from(' ›');
   const matches = [];
-  for (let marker = 0xdc; marker + 16 <= renderer.size; marker += 4) {
-    const widthCall = marker - 0xcc, displayCall = marker + 12;
-    if (!calls(widthCall, spaced) || !calls(displayCall, concat) ||
-        word(widthCall - 16) !== 0xf97dc3e5 || word(widthCall - 12) !== 0xf97d63e6 ||
-        word(widthCall - 8) !== 0xaa1f03e0 || word(widthCall - 4) !== 0xf97db7e1 ||
-        word(marker - 8) !== 0xf97dd7e1 || word(marker - 4) !== 0xf97d7be2 ||
+  const stackLoad = (at, register) => ((word(at) & 0xffc003ff) >>> 0) === (0xf94003e0 + register);
+  for (let marker = 0xe0; marker + 16 <= renderer.size; marker += 4) {
+    const displayCall = marker + 12;
+    if (!calls(displayCall, concat) ||
         ((word(marker) & 0x9f00001f) >>> 0) !== 0x90000003 ||
         ((word(marker + 4) & 0xffc003ff) >>> 0) !== 0x91000063 ||
         stringLengthImmediate(word(marker + 8), 4) !== suffix.length) continue;
     const address = pageAddress(word(marker), metadata.imageBase + renderer.rva + marker) + ((word(marker + 4) >>> 10) & 0xfff);
     const source = fileOffsetFor(metadata, address, suffix.length);
     if (!suffix.equals(buffer.subarray(source, source + suffix.length))) continue;
-    // Translate the collapsed group's value both before measuring the row
-    // and before rendering the same value with its disclosure marker.
-    matches.push([[widthCall - 12, 5, 6, widthCall - 16, widthCall + 4],
-      [marker - 4, 1, 2, marker - 8, displayCall + 4]]);
+    for (const [distance, spill] of [[0xcc,24], [0xd0,28]]) {
+      const widthCall = marker - distance;
+      if (!calls(widthCall, spaced) || !stackLoad(widthCall - 16, 5) || !stackLoad(widthCall - 12, 6) ||
+          word(widthCall - 8) !== 0xaa1f03e0 || !stackLoad(widthCall - 4, 1) ||
+          !sameStackSlot(word(widthCall + spill), 1, word(marker - 4), 2) ||
+          !sameStackSlot(word(widthCall + spill + 4), 0, word(marker - 8), 1)) continue;
+      // The display path appends the marker to the value already rendered
+      // with the group's label. Translate before that first concatenation.
+      matches.push([widthCall - 12, widthCall - 16, widthCall + spill + 8]);
+    }
   }
   if (matches.length !== 1) return [];
-  return matches[0].map(([offset, pointerRegister, lengthRegister, start, end]) => ({
+  const [offset, start, end] = matches[0];
+  return [{
     functionName:renderer.name, rva:renderer.rva + offset, fileOffset:renderer.fileOffset + offset,
-    word:word(offset), pointerRegister, lengthRegister, replayFirst:true, contextFileOffset:renderer.fileOffset + start,
+    word:word(offset), pointerRegister:5, lengthRegister:6, replayFirst:true, contextFileOffset:renderer.fileOffset + start,
     originalContext:Buffer.from(buffer.subarray(renderer.fileOffset + start, renderer.fileOffset + end)),
-  }));
+  }];
+}
+
+const adaptiveSummaryFormat = '%s · %s / %s';
+
+function findAdaptiveSettingSummarySites(buffer, metadata) {
+  const name = 'google3/third_party/jetski/cli/model/model.settingGroups.func1.1';
+  const summary = uniqueFunction(metadata, name), format = uniqueFunction(metadata, 'fmt.Sprintf');
+  const box = uniqueFunction(metadata, 'runtime.convTstring');
+  if (!summary || !format || !box) return [];
+  const word = offset => buffer.readUInt32LE(summary.fileOffset + offset);
+  const calls = (at, fn) => branchTarget(word(at), summary.rva + at) === fn.rva;
+  const isStackLoad = (at, register) => ((word(at) & 0xffc003ff) >>> 0) === (0xf94003e0 + register);
+  const source = Buffer.from(adaptiveSummaryFormat);
+  for (let at = 48; at + 28 <= summary.size; at += 4) {
+    if (!calls(at + 24, format) || !calls(at - 40, box) || !calls(at - 16, box) ||
+        !isStackLoad(at - 48, 0) || !isStackLoad(at - 44, 1) ||
+        !isStackLoad(at - 24, 0) || !isStackLoad(at - 20, 1) ||
+        ((word(at) & 0x9f00001f) >>> 0) !== 0x90000000 ||
+        ((word(at + 4) & 0xffc003ff) >>> 0) !== 0x91000000 ||
+        stringLengthImmediate(word(at + 8)) !== source.length) continue;
+    const address = pageAddress(word(at), metadata.imageBase + summary.rva + at) + ((word(at + 4) >>> 10) & 0xfff);
+    const start = fileOffsetFor(metadata, address, source.length);
+    if (!source.equals(buffer.subarray(start, start + source.length))) continue;
+    // The light and dark scheme names are boxed for display after resolution.
+    // The format renders the first argument, a fixed "adaptive" mode, separately.
+    return [at - 44, at - 20, at + 8].map(offset => {
+      const fileOffset = summary.fileOffset + offset;
+      return {functionName:name, rva:summary.rva + offset, fileOffset, word:word(offset),
+        pointerRegister:0, lengthRegister:1, replayFirst:true};
+    });
+  }
+  return [];
 }
 
 // Newer settings render the warning and the hint as separate styled lines.
@@ -359,6 +427,7 @@ export function collectCliSettingsDisplayStrings(buffer, dictionary, metadata = 
     uniqueFunction(metadata, 'runtime.concatstring2'), uniqueFunction(metadata, renderName));
   const grouped = uniqueFunction(metadata, 'google3/third_party/jetski/cli/model/model.settingGroups');
   const groupSites = grouped ? findGroupedSettingSummarySites(buffer, metadata, renderer) : [];
+  const adaptiveSites = grouped ? findAdaptiveSettingSummarySites(buffer, metadata) : [];
 
   // The hint helper receives the selected field's system text in X0/X1.
   const hint = uniqueFunction(metadata, hintName);
@@ -369,17 +438,25 @@ export function collectCliSettingsDisplayStrings(buffer, dictionary, metadata = 
     pointerRegister:0,lengthRegister:1,contextFileOffset:hint.fileOffset,
     originalContext:Buffer.from(buffer.subarray(hint.fileOffset,hint.fileOffset + hintWords.length * 4))};
   const hintSites = hintSite ? [hintSite] : findSettingSummaryHintSites(buffer,metadata,summaryName);
-  const sites = [optionSite, ...listSites, ...groupSites, ...hintSites].filter(Boolean);
+  const sites = [optionSite, ...listSites, ...groupSites, ...adaptiveSites, ...hintSites].filter(Boolean);
   if (!sites.length) throw new CliCompatibilityError('CLI 设置枚举和动态提示显示入口已变化');
 
   const strings = dictionary?.strings ?? dictionary;
   if (!strings || typeof strings !== 'object') throw new TypeError('CLI translations must be an object');
   const entries = [], missing = [], unsupported = [];
+  const adaptiveLabel = strings['cli-ui:adaptive'];
+  if (adaptiveSites.length && typeof adaptiveLabel === 'string' && adaptiveLabel) {
+    // The native call supplies a static mode plus two resolved scheme names.
+    // Consume the mode without displaying it, then render the localized label.
+    const translated = `%.0[1]s${adaptiveLabel.replaceAll('%', '%%')} · %[2]s / %[3]s`;
+    entries.push({original:adaptiveSummaryFormat, translated, sourceLength:Buffer.byteLength(adaptiveSummaryFormat)});
+  }
   if (!optionSite && listSites.length) unsupported.push('设置选项');
   if (policy && !listSites.length) unsupported.push('设置选项列表');
   if (grouped && !groupSites.length) unsupported.push('设置分组摘要');
+  const hints = adaptiveSites.length ? [...dynamicSettingHints, adaptiveSettingHint] : dynamicSettingHints;
   for (const [site, role, functionName, phrases] of [
-    [optionSite || listSites.length, '设置选项', name, settingDisplayValues], [hintSites.length, '设置提示', hintSite ? hintName : summaryName, dynamicSettingHints],
+    [optionSite || listSites.length, '设置选项', name, settingDisplayValues], [hintSites.length, '设置提示', hintSite ? hintName : summaryName, hints],
   ]) {
     if (!site) { unsupported.push(role); continue; }
     for (const original of phrases) {
@@ -502,6 +579,13 @@ function displayLookup(plan, site, codeAddress, tableAddress) {
   // renderers have already spilled their loop state before loading Action.
   // X9..X17 are scratch; only the selected display pointer/length changes.
   if (site.replayFirst) put(site.word);
+  if (site.requireBooleanField) {
+    const {baseRegister, pointerOffset, fieldOffset} = site.requireBooleanField;
+    put(0xf940000d | ((pointerOffset / 8) << 10) | (baseRegister << 5)); // ldr x13,[base,#pointerOffset]
+    branch('done', 0xb400000d); // cbz x13,done
+    put(0x394001ad | (fieldOffset << 10)); // ldrb w13,[x13,#fieldOffset]
+    branch('done', 0x3400000d); // cbz w13,done
+  }
   address(9, plan.imageBase);
   if (plan.matchContent) {
     // Dedicated UI collectors opt into byte matching; the shared display

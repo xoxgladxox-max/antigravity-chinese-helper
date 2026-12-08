@@ -1,58 +1,17 @@
 import { basename, dirname, join, resolve } from 'node:path';
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 
-const CACHE_VERSION = 5;
+import { fields, first, child, counter } from './cli-hud-proto.mjs';
+import { checkpointContextTokens } from './cli-hud-checkpoint.mjs';
 
-// agy 1.5.9's persisted Cortex protobufs. Only counters, timing and confirmed
-// FileEdit results are decoded; prompts, tool arguments and results stay bytes.
-function fields(bytes) {
-  const result = new Map();
-  if (!(bytes instanceof Uint8Array)) return result;
-  let at = 0;
-  const integer = () => {
-    let value = 0n;
-    for (let shift = 0n; shift < 70n && at < bytes.length; shift += 7n) {
-      const byte = bytes[at++];
-      value |= BigInt(byte & 127) << shift;
-      if (!(byte & 128)) {
-        // Unselected signed protobuf fields (for example checkpoint_index=-1)
-        // use ten-byte varints. Preserve them without treating them as counters.
-        return value > BigInt(Number.MAX_SAFE_INTEGER) ? value : Number(value);
-      }
-    }
-    throw new Error('Incomplete CLI metric protobuf');
-  };
-  while (at < bytes.length) {
-    const tag = integer();
-    if (typeof tag !== 'number') throw new Error('Invalid CLI metric tag');
-    const number = Math.floor(tag / 8), wire = tag & 7;
-    if (!number) throw new Error('Invalid CLI metric field');
-    let value;
-    if (wire === 0) value = integer();
-    else {
-      const length = wire === 2 ? integer() : wire === 1 ? 8 : wire === 5 ? 4 : -1;
-      if (typeof length !== 'number' || length < 0 || at + length > bytes.length) throw new Error('Invalid CLI metric wire value');
-      value = bytes.subarray(at, at + length); at += length;
-    }
-    const values = result.get(number) ?? [];
-    values.push(value); result.set(number, values);
-  }
-  return result;
-}
-const first = (message, number) => message.get(number)?.[0];
-const child = (message, number) => fields(first(message, number));
-const counter = (message, number) => {
-  const value = first(message, number) ?? 0;
-  if (!Number.isSafeInteger(value) || value < 0) throw new Error('Invalid CLI metric counter');
-  return value;
-};
+const CACHE_VERSION = 6;
 const time = bytes => {
   if (!bytes) return null;
   const value = fields(bytes);
   return counter(value, 1) * 1000 + counter(value, 2) / 1e6;
 };
 const text = bytes => bytes ? Buffer.from(bytes).toString('utf8') : null;
-const empty = () => ({context:{used:null, window:null, compactAt:null}, input:null, output:null,
+const empty = () => ({context:{used:null, window:null, compactAt:null, isEstimate:false}, input:null, output:null,
   cacheRead:null, cacheHitRate:null, tps:null, ttftMs:null, samples:0,
   edits:{files:null, added:null, removed:null}, activeMs:null, isActive:null, subagentMetrics:null});
 
@@ -66,6 +25,42 @@ function mergeIntervals(intervals) {
     else merged.push([start, end]);
   }
   return merged;
+}
+
+// step_indices identifies the trajectory steps of one model call. Go normally
+// writes packed uint32s, but the protobuf wire format also permits unpacked ones.
+function lastStepIndex(generator) {
+  let last = null;
+  for (const part of generator.get(2) ?? []) {
+    if (typeof part === 'number') { last = part; continue; }
+    let index = 0, multiplier = 1;
+    for (const byte of part) {
+      index += (byte & 127) * multiplier;
+      if (byte & 128) multiplier *= 128;
+      else { last = index; index = 0; multiplier = 1; }
+    }
+  }
+  return last;
+}
+
+function checkpointOrder(generator, start, checkpoint) {
+  if (!checkpoint) return 1;
+  const lastStep = lastStepIndex(generator);
+  if (lastStep !== null) return Math.sign(lastStep - checkpoint.idx);
+  if (!start.size) return 0;
+  // Proto3 omits checkpoint zero; -1 (before the first checkpoint) is
+  // persisted as a ten-byte varint. Both are from the chat's request start.
+  const index = first(start, 2) ?? 0;
+  return typeof index === 'number' && index >= checkpoint.checkpointIndex ? 1 : -1;
+}
+
+function latestCheckpoint(database) {
+  const rows = database.prepare('SELECT idx, metadata, step_payload FROM steps WHERE step_type = 23 AND status = 3 ORDER BY idx DESC');
+  for (const row of rows.iterate()) {
+    const payload = child(fields(row.step_payload), 30);
+    if (payload.size && !first(payload, 9)) return {...row, checkpointIndex:counter(payload, 1)};
+  }
+  return null;
 }
 
 function readMetrics(database) {
@@ -93,6 +88,8 @@ function readMetrics(database) {
     }
   }
 
+  const checkpoint = latestCheckpoint(database);
+  let previousChat = null;
   let input = 0, output = 0, cacheRead = 0, generators = 0;
   for (const row of database.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx').iterate()) {
     const generator = fields(row.data);
@@ -104,6 +101,10 @@ function readMetrics(database) {
       const retryUsage = first(fields(retry), 2);
       if (retryUsage) { usageBytes = retryUsage; break; }
     }
+    const start = child(chat, 9), context = child(start, 10);
+    if (start.size) snapshot.context.compactAt = first(context, 4) ?? null;
+    const order = checkpointOrder(generator, start, checkpoint);
+    if (order < 0) previousChat = chat;
     if (!usageBytes) continue;
     const usage = fields(usageBytes), inTokens = counter(usage, 2), outTokens = counter(usage, 3), cached = counter(usage, 5);
     generators++; input += inTokens + cached; output += outTokens; cacheRead += cached;
@@ -111,9 +112,13 @@ function readMetrics(database) {
     if (streamingMs > 0 && ttftMs !== null && outTokens > 0) {
       samples.push({tps:outTokens * 1000 / (ttftMs + streamingMs), ttftMs});
     }
-    const start = child(chat, 9), context = child(start, 10);
-    snapshot.context.used = context.has(1) ? counter(context, 1) : inTokens + cached + outTokens;
-    snapshot.context.compactAt = first(context, 4) ?? null;
+    if (order > 0 && (usage.has(2) || usage.has(4) || usage.has(5))) {
+      snapshot.context.used = inTokens + counter(usage, 4) + cached;
+    }
+  }
+  if (checkpoint && snapshot.context.used === null) {
+    snapshot.context.isEstimate = true;
+    snapshot.context.used = checkpointContextTokens(database, checkpoint, previousChat);
   }
   if (generators) {
     Object.assign(snapshot, {input, output, cacheRead, cacheHitRate:input > 0 ? cacheRead / input : null});
@@ -241,8 +246,18 @@ export async function collectCliHudMetrics({databasePath, now = Date.now(), cach
   const cachePath = cacheDir && join(cacheDir, basename(path) + '.metrics.json');
   let cache;
   if (cachePath) {
-    try { const value = JSON.parse(await readFile(cachePath, 'utf8')); if (value.version === CACHE_VERSION && value.stamp.path === path) cache = value; }
-    catch { /* No reusable cache yet. */ }
+    try {
+      const value = JSON.parse(await readFile(cachePath, 'utf8'));
+      if (value.snapshot && value.stamp?.path === path && (value.version === 5 || value.version === CACHE_VERSION)) {
+        cache = value;
+        if (cache.version === 5 || typeof cache.snapshot?.context?.isEstimate !== 'boolean') {
+          // Preserve observed activity, which cannot be rebuilt from SQLite.
+          // Retry the scalar read on the next refresh even if this one fails.
+          cache.snapshot.context = empty().context;
+          cache.stamp = {path};
+        }
+      }
+    } catch { /* No reusable cache yet. */ }
   }
   let stamp = null;
   try {

@@ -1,5 +1,5 @@
 import { CliCompatibilityError } from './cli-compatibility.mjs';
-import { nativeUsageDescriptions } from './cli-native-help.mjs';
+import { flagDiagnosticFormats, nativeUsageDescriptions } from './cli-native-help.mjs';
 import { relocateStatusLiteralGroup } from './cli-panel-status-profiles.mjs';
 
 const flags = 'google3/base/go/flag.(*FlagSet).';
@@ -30,9 +30,8 @@ export const flagUsageLiterals = [
   ].map(([name, register, text, callee]) => ({name, optional:true, resolve:relocateStatusLiteralGroup,
     literals:[[0,8,register,register + 1,text,undefined,'cli-help:']], verifiedCalls:[[24,callee]]})),
   ...[
-    [flags + 'Parse', 1, 'flags provided but not defined:%s'],
-    ...['bad flag syntax: %s', 'invalid boolean value %q for  -%s: %v', 'invalid boolean flag %s: %v',
-      'invalid value %q for flag -%s: %v', 'flag needs an argument: -%s'].map(text => [flags + 'parseOne', 1, text]),
+    ...Object.entries(flagDiagnosticFormats).flatMap(([method, formats]) =>
+      formats.map(text => [flags + method, 1, text])),
     ['main.main.func2', 2, 'Usage of %s:\n'],
     ['main.main.func2', 0, ' (default %s)'],
     [entrypoints + 'launchCLI', 2, 'error: %v\n'],

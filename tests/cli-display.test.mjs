@@ -188,16 +188,17 @@ test('server notices match complete heap text only at their display sites', {
       ['Press Shift+Tab to switch agent modes, or change Agent Mode in /config.', '按 Shift+Tab 切换代理模式，也可在 /config 中修改代理模式。']];
     const entries = pairs.map(([original, translated]) => ({original, translated,
       sourceRva:allocateString(Buffer.from(original)) - imageBase, sourceLength:Buffer.byteLength(original)}));
-    for (const [index, matchContent] of [true, false].entries()) {
+    for (const [index, matchContent] of [true, false, true].entries()) {
       const site = {rva:0x1000 + index * 0x1000, fileOffset:0x1000 + index * 0x1000,
         word:0xa9401ca6, pointerRegister:6, lengthRegister:7, replayFirst:true};
+      if (index === 2) site.requireBooleanField = {baseRegister:27,pointerOffset:8,fieldOffset:8};
       buffer.writeUInt32LE(site.word, site.fileOffset); // ldp x6,x7,[x5]
       buffer.writeUInt32LE(0xd65f03c0, site.fileOffset + 4);
       const result = applyCliDisplayStrings(buffer, {imageBase, entries, sites:[site], matchContent}, {
         codeAddress:imageBase + 0x9000 + index * 0x1000, codeFileOffset:0x9000 + index * 0x1000,
-        capacity:4096, tableAddress:imageBase + 0xb000 + index * 0x1000, allocateString,
+        capacity:4096, tableAddress:imageBase + 0xd000 + index * 0x1000, allocateString,
       });
-      result.table.copy(buffer, 0xb000 + index * 0x1000);
+      result.table.copy(buffer, 0xd000 + index * 0x1000);
     }
     const imagePath = join(directory, 'image.bin'), sourcePath = join(directory, 'probe.c');
     const executable = join(directory, 'probe');
@@ -213,10 +214,12 @@ test('server notices match complete heap text only at their display sites', {
 #include <unistd.h>
 #include <libkern/OSCacheControl.h>
 
-__attribute__((naked)) static void probe(void *entry, uint64_t *header, uint64_t *out) {
+__attribute__((naked)) static void probe(void *entry, uint64_t *header, uint64_t *out, uint64_t *scope) {
   __asm__(
     "stp x29,x30,[sp,#-32]!\n"
     "stp x19,x20,[sp,#16]\n"
+    "str x27,[sp,#-16]!\n"
+    "mov x27,x3\n"
     "mov x29,sp\n"
     "mov x19,x2\n"
     "mov x20,x0\n"
@@ -237,6 +240,7 @@ __attribute__((naked)) static void probe(void *entry, uint64_t *header, uint64_t
     "str x8,[x19,#64]\n"
     "mrs x17,nzcv\n"
     "str x17,[x19,#72]\n"
+    "ldr x27,[sp],#16\n"
     "ldp x19,x20,[sp,#16]\n"
     "ldp x29,x30,[sp],#32\n"
     "ret\n"
@@ -261,20 +265,23 @@ int main(int argc, char **argv) {
     "Auto 已成为默认代理模式", "按 Shift+Tab 切换代理模式，也可在 /config 中修改代理模式。"
   };
   unsigned checked = 0;
-  for (unsigned mode = 0; mode < 2; mode++) for (unsigned c = 0; c < 5; c++) {
+  for (unsigned mode = 0; mode < 5; mode++) for (unsigned c = 0; c < 5; c++) {
     char *text = strdup(english[c]);
     if (!text) return 6;
     uint64_t length = strlen(text) - (c == 4 ? 1 : 0);
     uint64_t header[] = {(uint64_t)text, length, 0x12345678}, before[3], out[10] = {0};
     memcpy(before, header, sizeof(header));
-    probe(image + (mode ? 0x2000 : 0x1000), header, out);
-    const int matched = !mode && c < 2;
+    uint64_t skill[] = {0, mode == 2 ? 1 : 0};
+    uint64_t scope[] = {0, mode == 4 ? 0 : (uint64_t)skill};
+    const size_t entry = mode < 2 ? (mode + 1) * 0x1000 : 0x3000;
+    probe(image + entry, header, out, scope);
+    const int matched = (mode == 0 || mode == 2) && c < 2;
     const char *expected = matched ? chinese[c] : text;
     const size_t expected_length = matched ? strlen(expected) : length;
     if (out[1] != expected_length || memcmp((void *)out[0], expected, expected_length) ||
         (!matched && out[0] != (uint64_t)text) ||
         out[2] != 0x50 || out[3] != 0x51 || out[4] != 0x52 || out[5] != 0x53 || out[6] != 0x54 ||
-        out[7] != (uint64_t)header || out[8] != 0x58 || (!mode && out[9] != 0x60000000) ||
+        out[7] != (uint64_t)header || out[8] != 0x58 || (mode != 1 && out[9] != 0x60000000) ||
         memcmp(before, header, sizeof(header)) || strcmp(text, english[c])) {
       fprintf(stderr,"notice mode %u case %u mismatch\n",mode,c); return 7;
     }
@@ -286,6 +293,6 @@ int main(int argc, char **argv) {
 }
 `);
     execFileSync('xcrun', ['clang', '-arch', 'arm64', '-O0', sourcePath, '-o', executable], {stdio:'pipe'});
-    assert.match(execFileSync(executable, [imagePath], {encoding:'utf8'}), /10 notice display cases passed/);
+    assert.match(execFileSync(executable, [imagePath], {encoding:'utf8'}), /25 notice display cases passed/);
   } finally { rmSync(directory, {recursive:true, force:true}); }
 });

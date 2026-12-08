@@ -11,8 +11,9 @@ test('administrative output keeps JSON, prompts, endpoints and commands intact',
   for (const args of [['plugins','validate','--json'], ['plugin','list','--json'], ['plugin','validate','-json'], ['plugins','list','-json']]) {
     assert.deepEqual(cliOutputCommand(args), {command:'plugin', action:args[1], machineOutput:true});
   }
-  for (const args of [['acp'], ['-p','mcp'],
-    ['remote-control','serve'], ['--print','plugin list']]) assert.equal(cliOutputCommand(args), null);
+  for (const args of [['-p','mcp'], ['remote-control','serve'], ['--print','plugin list']]) assert.equal(cliOutputCommand(args), null);
+  assert.deepEqual(cliOutputCommand(['acp']), {command:'acp', action:undefined});
+  assert.deepEqual(cliOutputCommand(['mic-serve']), {command:'mic-serve', action:undefined});
   assert.deepEqual(cliOutputCommand(['--model', 'dummy', 'mcp', 'list'], new Set(['--model'])), {command:'mcp', action:'list'});
   assert.deepEqual(cliOutputCommand(['agent']), {command:'agents', action:undefined});
   assert.deepEqual(cliOutputCommand(['remote-control','typo']), {command:'remote-control', action:'typo'});
@@ -56,6 +57,22 @@ test('plain-text changelog print translates Markdown while structured output and
   assert.equal(translate('- ' + original,false), '- ' + translated);
 });
 
+test('usage translates text labels and preserves structured output, percentages and timestamps', () => {
+  for (const args of [['usage','--json'], ['usage','-json=true'], ['usage','-output-format','stream-json'],
+    ['--output-format=json','usage'], ['-output-format','json','usage']]) {
+    assert.deepEqual(cliOutputCommand(args), {command:'usage', machineOutput:true});
+  }
+  for (const args of [['usage'], ['usage','--json','--json=false'],
+    ['--output-format=json','usage','--output-format=text'], ['usage','--','--json']]) {
+    assert.deepEqual(cliOutputCommand(args), {command:'usage', machineOutput:false});
+  }
+  const translate = commandLineTranslator('usage',undefined,dictionary);
+  assert.equal(translate('Gemini Models\tWeekly Limit Remaining\t78%\t2026-12-01T01:02:03Z',false),
+    'Gemini 模型\t每周剩余额度\t78%\t2026-12-01T01:02:03Z');
+  assert.equal(translate('New Model Group\tFive Hour Limit Remaining\t0%\t2026-12-01T02:03:04Z',false),
+    'New Model Group\t5 小时剩余额度\t0%\t2026-12-01T02:03:04Z');
+});
+
 test('conversation output keeps IDs and titles and localizes the table and diagnostics', () => {
   assert.deepEqual(cliOutputCommand(['conversations','list']), {command:'conversations', action:'list'});
   const translate = commandLineTranslator('conversations','list',dictionary);
@@ -65,6 +82,38 @@ test('conversation output keeps IDs and titles and localizes the table and diagn
     '00000000-0000-4000-8000-000000000000  8.0 KB  1970-01-01 08:01  空闲    idle');
   assert.equal(translate('Error: invalid --sort "bo gus" (want size or age)',true),
     '错误：--sort 的值 "bo gus" 无效，可选 size 或 age');
+});
+
+test('command diagnostics reuse help messages and keep quoted flag values', () => {
+  const plugin = commandLineTranslator('plugin', 'install', dictionary);
+  assert.equal(plugin('Error: install requires a target', true), dictionary.strings['cli-help:Error: install requires a target']);
+  const strings = {...dictionary.strings, 'cli-help:strconv.ParseBool: parsing %q: invalid syntax':'布尔值 %q 的格式无效'};
+  const usage = commandLineTranslator('usage', undefined, strings);
+  assert.equal(usage('Error: invalid boolean value "bad\\\"value" for  -json: strconv.ParseBool: parsing "bad\\\"value": invalid syntax', true),
+    '错误：布尔值 "bad\\\"value" 无法用于选项 -json：布尔值 "bad\\\"value" 的格式无效');
+  assert.equal(usage('Error: invalid boolean flag -json: custom provider error', true),
+    '错误：布尔选项 -json 无效：custom provider error');
+});
+
+test('ACP streams native JSON-RPC and translates only its stderr diagnostics', {timeout:5000}, async (t) => {
+  const runner = new URL('../runtime/cli-command-output.mjs',import.meta.url);
+  const program = `import {runCliOutputCommand} from ${JSON.stringify(runner.href)};
+    process.exitCode = await runCliOutputCommand(process.execPath, ['-e', process.argv[2]],
+      {command:'acp'}, JSON.parse(process.argv[1]));`;
+  const protocol = '{"jsonrpc":"2.0","error":{"message":"Error: flags provided but not defined: -bad"}}\n';
+  const diagnostic = 'Usage: agy acp [flags]\nFlags:\n  -h  Show help\nError: flags provided but not defined: -bad\n';
+  const command = `process.stdout.write(${JSON.stringify(protocol)});
+    process.stderr.write(${JSON.stringify(diagnostic)});
+    process.exitCode = 6;`;
+  const strings = {'cli-command:common:flags provided but not defined: {1}':'未知选项：{1}'};
+  const child = spawn(process.execPath,['--input-type=module','-e',program,'--',JSON.stringify(strings),command],{stdio:'pipe'});
+  t.after(() => child.kill());
+  let out = '', err = '';
+  child.stdout.setEncoding('utf8').on('data', text => { out += text; });
+  child.stderr.setEncoding('utf8').on('data', text => { err += text; });
+  assert.deepEqual(await once(child,'close'),[6,null]);
+  assert.equal(out,protocol);
+  assert.equal(err,'用法：agy acp [flags]\n选项：\n  -h  显示帮助\n错误：未知选项：-bad\n');
 });
 
 test('conversation confirmation is displayed before the command reads an answer', {timeout:5000}, async (t) => {

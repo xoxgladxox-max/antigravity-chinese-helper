@@ -210,10 +210,52 @@ function translateDescription(original, strings) {
   return defaultValue === undefined ? `${translated}（默认）` : `${translated}（默认 ${defaultValue}）`;
 }
 
+// These Go formats are shared by the native flag parser and the wrapper's
+// streamed diagnostics for commands that run the official executable.
+export const flagDiagnosticFormats = {
+  Parse:['flags provided but not defined:%s'],
+  parseOne:['bad flag syntax: %s', 'invalid boolean value %q for  -%s: %v',
+    'invalid boolean flag %s: %v', 'invalid value %q for flag -%s: %v',
+    'flag needs an argument: -%s'],
+};
+
+const flagDiagnosticPatterns = Object.values(flagDiagnosticFormats).flat().map(format => {
+  const pattern = format.split(/(%[qsv])/).map((part, index) => {
+    if (index % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return part === '%q' ? '("(?:[^"\\\\]|\\\\.)*")' : '(.+?)';
+  }).join('');
+  return { format, pattern:new RegExp('^' + pattern + '$') };
+});
+
+function flagErrorCause(source, strings) {
+  const parseBool = /^strconv\.ParseBool: parsing ("(?:[^"\\]|\\.)*"): invalid syntax$/.exec(source);
+  const translation = parseBool && strings?.['cli-help:strconv.ParseBool: parsing %q: invalid syntax'];
+  return translation ? translation.replace('%q', () => parseBool[1]) : source;
+}
+
+/** Translate known native diagnostics while retaining the actual flags and values. */
+export function localizeCliDiagnostic(line, dictionary) {
+  if (!line.startsWith('Error: ')) return null;
+  const strings = dictionary?.strings ?? dictionary;
+  const direct = strings?.[`cli-help:${line}`];
+  if (typeof direct === 'string') return direct;
+  const detail = line.slice(7);
+  for (const {format, pattern} of flagDiagnosticPatterns) {
+    const match = pattern.exec(detail), translation = strings?.[`cli-help:${format}`];
+    if (!match || typeof translation !== 'string') continue;
+    let index = 1;
+    return '错误：' + translation.replace(/%[qsv]/g, token => {
+      const value = match[index++];
+      return token === '%v' ? flagErrorCause(value, strings) : value;
+    });
+  }
+  return null;
+}
+
 /** The native usage screen passes heap-assembled descriptions (including the mode choices). */
 export function nativeUsageDescriptions(dictionary) {
   const strings = dictionary?.strings ?? dictionary;
-  const known = new Set([...Object.keys(text), conversationsDescription, 'Short alias for --continue', 'Short alias for --print',
+  const known = new Set([...Object.keys(text), conversationsDescription, 'Show account quota usage', 'Short alias for --continue', 'Short alias for --print',
     'Short alias for --prompt-interactive', 'Short alias for --conversation', 'Alias for --conversation', 'Alias for --print', 'Alias for plugin']);
   return [...known].map(original => ({original, translated:translateDescription(original, strings),
     sourceLength:Buffer.byteLength(original)}));
@@ -239,7 +281,7 @@ export function localizeCliNativeHelp(output, dictionary, translateDiagnostic) {
     }
     if (line.startsWith('Error: unknown subcommand: ')) return `错误，未知子命令：${line.slice(27)}`;
     if (line.startsWith('Error: usage: ')) return `错误，用法：${line.slice(14)}`;
-    if (line.startsWith('Error: ') && translateDiagnostic) return translateDiagnostic(line, true);
+    if (line.startsWith('Error: ')) return translateDiagnostic?.(line, true) ?? localizeCliDiagnostic(line, dictionary) ?? line;
     if (inExamples) return line;
     if (line.startsWith('Usage: ')) return `用法：${line.slice(7)}`;
     const usage = /^Usage of (.+):$/.exec(line);

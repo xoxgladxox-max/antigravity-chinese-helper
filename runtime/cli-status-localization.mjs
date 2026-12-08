@@ -352,21 +352,21 @@ const literalProfiles = [
   {name:"google3/third_party/jetski/cli/model/model.ConversationPickerModel.RenderHeader", formats:["(Error: %v)"]},
   {name:"google3/third_party/jetski/cli/model/model.AgentsModel.renderSubagentTipFooter", formats:["Tip: Press %s on a subagent to view details."]},
   {name:"google3/third_party/jetski/cli/render/render.AltScreenHint", formats:["⚠ terminal %q does not support alt screen"]},
-  {name:settingCallback + '10', groupedName:settingCallback + '12', size:192,
+  {name:settingCallback + '10', resolve:resolveSettingCallback,
     verifiedCalls:[[0x90,"runtime.concatstring3"]],
     literals:[
       [0x78,0x80,1,2," (overridden by "],
   ]},
-  {name:settingCallback + '36', groupedName:settingCallback + '38', size:112,
+  {name:settingCallback + '36', resolve:resolveSettingCallback,
     literals:[
       [0x54,0x5c,0,1," (overridden by --sandbox)"],
   ]},
-  {name:settingCallback + '42', groupedName:settingCallback + '44', size:16,
+  {name:settingCallback + '42', resolve:resolveSettingCallback,
     guards:[[0xc,0xd65f03c0]],
     literals:[
       [0x0,0x8,0,1," (overridden by --disable_telemetry)"],
   ]},
-  {name:settingCallback + '37', groupedName:settingCallback + '39', size:752,
+  {name:settingCallback + '37', resolve:resolveSettingCallback,
     verifiedCalls:[[0x2cc,"runtime.concatstring2"]],
     literals:[
       [0x168,0x170,0,1,"Disabled for Business accounts. %s does not collect any of your prompts, content, or model responses, but will still collect general usage patterns.",0x180],
@@ -440,10 +440,8 @@ const literalProfiles = [
   ]},
   {name:"google3/third_party/jetski/cli/model/model.ContextModel.renderFileSection", formats:[" └ %s: %s tokens"]},
   {name:"google3/third_party/jetski/cli/model/model.ContextModel.renderStats.func1", formats:["%s %s: %s tokens (%.1f%%)\n"]},
-  {name:"google3/third_party/jetski/cli/model/model.AgentsModel.Update.func1", size:560,
-    literals:[
-      [0x64,0x6c,2,3,"Exited /agents command"],
-  ]},
+  {name:"google3/third_party/jetski/cli/model/model.AgentsModel.Update.func1",
+    resolve:relocateStatusLiteralGroup, literals:[[0,8,2,3,"Exited /agents command"]]},
   {name:"google3/third_party/jetski/cli/model/model.ArtifactViewModel.Update.func4", size:160,
     literals:[
       [0x60,0x68,2,3,"Exited /artifact command"],
@@ -596,12 +594,25 @@ function expandedContextStatsLayout(delta) {
     [0x14f0,0x14f8,0,1,'%s Checkpoint buffer: %s tokens (not counted in usage)\n',0x150c],
     [0xfb8,0xfac,5,5,'Legacy workflows'],[0xfc0,0xfb0,7,7,'Workflows'],
   ];
-  return {size:5888, guards:[[0xfb4 + delta,0x9a8710a3],[0xfc8 + delta,0x9a8710a2]], literals:[
+  return {size:delta === 16 ? 5904 : 5888, guards:[[0xfb4 + delta,0x9a8710a3],[0xfc8 + delta,0x9a8710a2]], literals:[
     [0x16c,0x174,0,1,'%s · %s/%s tokens (%.1f%%)\n',0x188],
     [0x304,0x30c,0,1,'%s · %s/Unknown tokens\n',0x320],
     ...scopedLiterals.map(([pointer,length,pr,lr,text,call]) =>
       [pointer + delta,length + delta,pr,lr,text,call === undefined ? undefined : call + delta]),
   ]};
+}
+
+// The Go compiler numbers the setting callbacks by declaration order. Find
+// each exact display expression within that family when new rows are inserted.
+function resolveSettingCallback(buffer, metadata, profile) {
+  const candidates = [];
+  for (const name of metadata.functions.keys()) {
+    if (!name.startsWith(settingCallback) || !/^\d+$/.test(name.slice(settingCallback.length))) continue;
+    try { candidates.push(relocateStatusLiteralGroup(buffer, metadata, {...profile,name})); }
+    catch (error) { if (!(error instanceof CliCompatibilityError)) throw error; }
+  }
+  if (candidates.length !== 1) throw new CliCompatibilityError('CLI 设置说明显示入口已变化');
+  return candidates[0];
 }
 
 // The new settings and context renderers use larger Go structs, moving their
@@ -669,10 +680,13 @@ const updatedStatusLayouts = new Map([
     [0x254,0x250,1,0,"Running"],
     [0x384,0x38c,0,1,"%s %d workflows",0x39c],
   ], guards:[[0x94,0x9a841063],[0xa8,0x9a851080]]}],
-  [render + 'stepContent', {size:12528, literals:[
-    [0xf98,0xfa0,0,1,"Thought for %s, %s tokens",0xfb4],
-    [0xfe4,0xfec,0,1,"Thought for %s",0x1000],
-    [0x100c,0x1008,0,1,"Thought Process"],
+  [render + 'stepContent', [[12528,0xf98],[12672,0xfd4]].map(([size,start]) => ({size,literals:[
+    [start,start+8,0,1,"Thought for %s, %s tokens",start+28],
+    [start+76,start+84,0,1,"Thought for %s",start+104],
+    [start+116,start+112,0,1,"Thought Process"],
+  ]}))],
+  [render + 'RenderRecitations', {size:2336, guards:[[0x518,0x9a831041],[0x52c,0x9a831040]], literals:[
+    [0x51c,0x510,2,2,'ctrl+o to collapse'], [0x524,0x514,3,3,'ctrl+o to expand'],
   ]}],
   [model + 'UsageModel.header', {size:912, literals:[
     [0x5c,0x64,2,3,"└ Models & Quota"],
@@ -681,7 +695,8 @@ const updatedStatusLayouts = new Map([
   [usagePointerReceiver + 'header',{size:896, literals:[
     [0x48,0x50,1,2,'└ Models & Quota'],[0x258,0x23c,1,2,'  Account: '],
   ], verifiedCalls:[[0x260,'runtime.concatstring3']]}],
-  [usagePointerReceiver + 'scrollableContent',{size:3072,literals:[[0x5f8,0x600,3,4,'Loading quota summary...']]}],
+  [usagePointerReceiver + 'scrollableContent',[[3072,0x5f8],[3104,0x608]].map(([size,start]) =>
+    ({size,literals:[[start,start+8,3,4,'Loading quota summary...']]}))],
   [usagePointerReceiver + 'renderPlanSection',{size:1888,literals:[
     [0xc8,0xd0,4,5,'PLAN'],[0x24c,0x254,0,1,'  Your Plan: %s\n',0x264],
     [0x5a4,0x588,1,2,'  Upgrade at: '],
@@ -709,10 +724,17 @@ const updatedStatusLayouts = new Map([
   [model + 'ContextModel.scrollableBody',[
     contextFileLayout(6816,[0x1330,0x14e4,0x1698,0x1858]),
     contextFileLayout(6000,[0x1000,0x11b4,0x1368,0x1528]),
+    contextFileLayout(6064,[0x1040,0x11f4,0x13a8,0x1568]),
   ]],
-  // Both expanded layouts have the same function size. The conditional
-  // workflow labels distinguish the two sets of offsets.
-  [model + 'ContextModel.renderStats',[expandedContextStatsLayout(0),expandedContextStatsLayout(8)]],
+  // The conditional workflow labels distinguish the two equal-sized layouts.
+  [model + 'ContextModel.renderStats',[0,8,16].map(expandedContextStatsLayout)],
+  [model + 'AgentsModel.RenderHeader', {size:2080,
+    verifiedCalls:[[0x4a8,model + 'renderAgentCreatePathLine'],[0x5e4,model + 'renderAgentCreatePathLine']], literals:[
+      [0x150,0x158,2,3,'fork the current conversation'], [0x174,0x17c,2,3,'create a new conversation'],
+      [0x1bc,0x1c4,0,1,'[ Switch will %s on exit ]',0x1d8],
+      [0x250,0x258,3,4,'  [ Loading agents... ]'], [0x2b0,0x2b8,3,4,'  [ Selecting agent... ]'],
+      [0x31c,0x324,3,4,'Create New Agents'], [0x49c,0x4a4,0,1,'Workspace: '], [0x5d0,0x5d8,0,1,'Global: '],
+  ]}],
   [render + 'AltScreenHint', {size:240, formats:undefined, guards:[[0x64,0xd65f03c0],[0xbc,0xd65f03c0]], literals:[
     [0x50,0x58,0,1,'⚠ terminal does not support alt screen'],
     [0x80,0x88,0,1,'⚠ terminal %q does not support alt screen',0x98],
@@ -1100,9 +1122,7 @@ export function collectCliStatusLocalizationPatches(buffer, dictionary, metadata
     }
   }
   let statusWidths = null, compactionWidths = null;
-  const groupedSettings = metadata.functions.has(model + 'settingGroups');
   const declarations = [...releaseNoteProfiles(metadata), ...literalProfiles].flatMap(profile => {
-    if (groupedSettings && profile.groupedName) profile = {...profile, name:profile.groupedName};
     if (profile.name.startsWith(usageValueReceiver)) {
       profile = {...profile, name:usageMethod(metadata,profile.name.slice(usageValueReceiver.length))};
     }

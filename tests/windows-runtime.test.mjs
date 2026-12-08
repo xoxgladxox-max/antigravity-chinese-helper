@@ -300,7 +300,8 @@ test('Windows 0.3.46 runner connects over Named Pipe IPC, enables fallback Chine
     'runner.mjs', 'cdp.mjs', 'backend-manager.mjs', 'context-policy.mjs',
     'backend-runtime.mjs', 'backend-launch.mjs', 'backend-hook.js',
     'backend-metadata.mjs', 'backend-layout.mjs', 'native-copy.mjs',
-    'desktop-title-copy.mjs', 'native-title.mjs', 'native-strings.mjs',
+    'desktop-title-copy.mjs', 'desktop-native-dialogs.mjs', 'desktop-native-menu.mjs',
+    'desktop-native-ui.mjs', 'desktop-update.mjs', 'native-title.mjs', 'native-strings.mjs',
     'auxiliary-renderer.js',
   ]) {
     const content = await readFile(new URL(`../runtime/${name}`, import.meta.url), 'utf8');

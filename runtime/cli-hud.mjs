@@ -61,11 +61,12 @@ function quotaBucket(bucket, now) {
 export function cliHudSnapshot(data = {}, metrics = {}, { now = Date.now() } = {}) {
   const context = data.context_window ?? {}, usage = context.current_usage;
   const rawWindow = number(context.context_window_size), window = rawWindow > 0 ? rawWindow : null;
-  const usedPercentage = number(context.used_percentage);
-  const usageParts = usage && ['input_tokens','output_tokens','cache_creation_input_tokens','cache_read_input_tokens'].map(key => number(usage[key]));
-  const used = window !== null && usedPercentage !== null ? Math.round(window * usedPercentage / 100)
-    : number(metrics.context?.used) ?? (usageParts?.every(value => value !== null)
-      ? usageParts[0] + usageParts[2] + usageParts[3] : null);
+  const usageParts = usage && ['input_tokens','cache_creation_input_tokens','cache_read_input_tokens'].map(key => number(usage[key]));
+  const nativeInput = usageParts?.every(value => value !== null) ? usageParts.reduce((sum,value) => sum + value,0) : null;
+  const saved = metrics.context, isEstimate = saved?.isEstimate === true;
+  // A completed checkpoint supersedes current_usage, which may still refer
+  // to the call before compaction. Its estimate lasts until a new usage arrives.
+  const used = isEstimate ? number(saved.used) : number(saved?.used) ?? nativeInput;
   const model = data.model ?? {}, workspace = data.workspace ?? {};
   const cwd = workspace.current_dir || data.cwd || process.cwd();
   const family = /gemini|orchestrator/i.test(`${model.id ?? ''} ${model.display_name ?? ''}`) ? 'gemini' : '3p';
@@ -74,7 +75,7 @@ export function cliHudSnapshot(data = {}, metrics = {}, { now = Date.now() } = {
   const subagents = metrics.subagentMetrics;
   return {
     model:model.display_name || model.id || null, effort:model.effort ?? null,
-    context:{used,window:number(metrics.context?.window) ?? window,compactAt:number(metrics.context?.compactAt)},
+    context:{used,window,compactAt:number(saved?.compactAt),isEstimate},
     input:number(metrics.input),output:number(metrics.output),
     cacheRead:number(metrics.cacheRead),tps:number(metrics.tps),ttftMs:number(metrics.ttftMs),
     subagentMetrics:subagents ? {inputTokens:number(subagents.input),outputTokens:number(subagents.output),

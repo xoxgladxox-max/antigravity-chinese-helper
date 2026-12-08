@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { localizeCliReleaseNoteLine } from './cli-release-notes.mjs';
-import { localizeCliNativeHelp } from './cli-native-help.mjs';
+import { localizeCliDiagnostic, localizeCliNativeHelp } from './cli-native-help.mjs';
 
 // Plain-text /changelog prints Markdown. JSON and streamed prompts keep the
 // native path, including when slash command expansion is disabled.
@@ -26,17 +26,39 @@ function isChangelogPrint(args, valueFlags) {
   return !slashDisabled && input === 'text' && output === 'text' && prompt === '/changelog';
 }
 
-// Only native administration commands are routed here. Plugin JSON keeps the
-// original executable and both streams, even during a CLI compatibility rebuild.
+const outputFormatFlag = /^--?output-format(?:=([\s\S]*))?$/;
+const jsonFlag = /^--?json(?:=([\s\S]*))?$/;
+
+function usageMachineOutput(args, index, format) {
+  let json = false;
+  for (; index < args.length && args[index].startsWith('-') && args[index] !== '--'; index++) {
+    const output = outputFormatFlag.exec(args[index]);
+    if (output) {
+      format = output[1] ?? args[++index];
+      continue;
+    }
+    const shorthand = jsonFlag.exec(args[index]);
+    if (shorthand) json = shorthand[1] === undefined || /^(?:1|t|T|true|TRUE|True)$/.test(shorthand[1]);
+  }
+  // --json is shorthand for JSON when no explicit format was selected.
+  return format === 'json' || (json ? !format : format === 'stream-json');
+}
+
+// Native commands with structured output keep the official executable and both streams.
 export function cliOutputCommand(args, valueFlags = new Set()) {
   if (isChangelogPrint(args, valueFlags)) return {command:'changelog', action:'markdown'};
   let index = 0;
+  let format;
   while (index < args.length && args[index].startsWith('-')) {
     if (args[index] === '--' || /^(?:-p|--print|--prompt|-i|--prompt-interactive)(?:=|$)/.test(args[index])) return null;
-    index += valueFlags.has(args[index]) ? 2 : 1;
+    const output = outputFormatFlag.exec(args[index]);
+    if (output) format = output[1] ?? args[++index];
+    else if (valueFlags.has(args[index])) index++;
+    index++;
   }
   const [name, action] = args.slice(index, index + 2);
   const command = name === 'agent' ? 'agents' : name;
+  if (command === 'usage') return {command, machineOutput:usageMachineOutput(args, index + 1, format)};
   if (command === 'plugin' || command === 'plugins') {
     if (['list', 'validate'].includes(action) && args.slice(index + 2).some(arg => arg === '--json' || arg === '-json')) {
       return {command:'plugin', action, machineOutput:true};
@@ -44,7 +66,8 @@ export function cliOutputCommand(args, valueFlags = new Set()) {
     return {command:'plugin', action};
   }
   if (command === 'remote-control' && action === 'serve') return null;
-  return ['conversations', 'mcp', 'remote-control', 'models', 'agents', 'changelog', 'update', 'install'].includes(command) ? {command, action} : null;
+  return ['acp', 'mic-serve', 'conversations', 'mcp', 'remote-control', 'models', 'agents', 'changelog', 'update', 'install']
+    .includes(command) ? {command, action} : null;
 }
 
 function messageLookup(dictionary, group) {
@@ -92,13 +115,23 @@ const componentNames = {skill:'技能', agent:'智能体', rule:'规则', hook:'
 
 export function commandLineTranslator(command, action, dictionary) {
   const lookup = messageLookup(dictionary, command), common = messageLookup(dictionary, 'common');
+  const strings = dictionary.strings ?? dictionary;
   const finding = command === 'plugin' && action === 'validate' ? messageLookup(dictionary, 'plugin-finding') : null;
   let table;
   return (line, stderr) => {
     if (!stderr && command === 'changelog') return localizeCliReleaseNoteLine(line, {markdown:action === 'markdown'});
     if (stderr && line.startsWith('Error: ')) {
       const reason = line.slice(7);
-      return '错误：' + common(lookup(reason));
+      const translated = common(lookup(reason));
+      return translated === reason
+        ? localizeCliDiagnostic(line, dictionary) ?? '错误：' + reason
+        : '错误：' + translated;
+    }
+    if (!stderr && command === 'usage') {
+      const columns = line.split('\t');
+      if (columns.length !== 4) return line;
+      const [group, period, remaining, reset] = columns;
+      return [strings['cli-usage:' + group] ?? group, strings['cli-usage:' + period] ?? period, remaining, reset].join('\t');
     }
     if (!stderr && command === 'mcp' && action === 'list') {
       if (/^NAME +TYPE +STATUS +COMMAND\/URL$/.test(line)) {
@@ -179,10 +212,11 @@ async function forwardOutput(input, output, translate, stderr, dictionary, showC
 }
 
 export async function runCliOutputCommand(binaryPath, args, {command, action, machineOutput}, dictionary) {
-  // stdout from these commands contains agent and model identifiers.
-  const diagnosticsOnly = ['agents', 'models'].includes(command);
+  // Keep ACP JSON-RPC and identifier lists native. The microphone service
+  // writes its human-readable status to stderr and streams audio separately.
+  const diagnosticsOnly = ['acp', 'mic-serve', 'agents', 'models'].includes(command);
   const confirms = command === 'conversations' && ['clean', 'compact'].includes(action);
-  const env = ['install','update','remote-control'].includes(command) ? process.env : {...process.env, AGY_CLI_DISABLE_AUTO_UPDATE:'true'};
+  const env = ['acp','install','update','remote-control','mic-serve'].includes(command) ? process.env : {...process.env, AGY_CLI_DISABLE_AUTO_UPDATE:'true'};
   // Conversation confirmation checks terminal availability on stdin.
   const stdio = machineOutput ? 'inherit' : ['inherit', diagnosticsOnly ? 'inherit' : 'pipe', 'pipe'];
   const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binaryPath);
