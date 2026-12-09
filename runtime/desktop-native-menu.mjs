@@ -2,6 +2,7 @@
 export function installDesktopNativeMenus({app, Menu}, translate) {
   const prototype = Menu?.prototype;
   const original = prototype?._getLabelForCommandId;
+  const originalPopup = prototype?.popup;
   if (typeof original !== 'function') return { refresh() {}, restore() {} };
 
   const menus = new WeakMap();
@@ -28,6 +29,11 @@ export function installDesktopNativeMenus({app, Menu}, translate) {
     const label = original.call(this, id);
     const scope = menuScope(this);
     if (!scope || !label) return label;
+    if (scope === 'context') {
+      const item = this.commandsMap?.[id];
+      if (item?.type === 'checkbox' && typeof item.id === 'string' && item.id.startsWith('group-')) return label;
+      return copy(label) ?? translate(label) ?? label;
+    }
     if (scope === 'tray') {
       const item = this.commandsMap?.[id];
       if (item?.id === 'running-agents') {
@@ -54,7 +60,12 @@ export function installDesktopNativeMenus({app, Menu}, translate) {
     // official value, including the updater's label-to-action lookup.
     return copy(label) ?? label;
   }
+  function popupMenu(...args) {
+    remember(this, 'context');
+    return originalPopup.apply(this, args);
+  }
   prototype._getLabelForCommandId = labelForCommand;
+  if (typeof originalPopup === 'function') prototype.popup = popupMenu;
 
   function refresh() {
     if (!app.isReady()) return;
@@ -72,8 +83,8 @@ export function installDesktopNativeMenus({app, Menu}, translate) {
   return {
     refresh,
     restore() {
-      if (prototype._getLabelForCommandId !== labelForCommand) return;
-      prototype._getLabelForCommandId = original;
+      if (prototype._getLabelForCommandId === labelForCommand) prototype._getLabelForCommandId = original;
+      if (typeof originalPopup === 'function' && prototype.popup === popupMenu) prototype.popup = originalPopup;
       refresh();
     },
   };

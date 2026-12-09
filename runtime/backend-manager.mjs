@@ -6,11 +6,16 @@ import { join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { createBackendRuntime, inspectBackendBinary, prepareBackendCopy } from './backend-runtime.mjs';
 import { connectBackendApp, launchBackendApp, restoreBackendApp } from './backend-launch.mjs';
+import { CdpClient } from './cdp.mjs';
+import { installDesktopNativeUi } from './desktop-native-ui.mjs';
+import { installDesktopNativeMenus } from './desktop-native-menu.mjs';
+import { installDesktopNativeDialogs } from './desktop-native-dialogs.mjs';
 import { prepareDesktopTitleCopy } from './desktop-title-copy.mjs';
 import { CONTEXT_OVERRIDES_ENABLED } from './context-policy.mjs';
 
 const exec = promisify(execFile);
-const desktopDebugArgs = ['--remote-debugging-port=0'];
+const desktopDebugArgs = ['--remote-debugging-port=0', '--inspect=127.0.0.1:0'];
+const windowsNativeUiKey = '__antigravityChineseNativeUi';
 
 export function resolveAntigravityDataDirectories({ platform = process.platform, env = process.env, home = homedir() } = {}) {
   const dirs = [];
@@ -76,14 +81,24 @@ export async function findWindowsAntigravityExecutable({ appPath, env = process.
   throw new Error('未找到 Antigravity.exe，请确认已安装 Antigravity 或设置环境变量 ANTIGRAVITY_APP_PATH。');
 }
 
-function createWindowsBackendManager({ appPath, onChange, env = process.env, home = homedir() }) {
+function installWindowsNativeUiInMain(key, dictionary, installNativeUi, installMenus, installDialogs) {
+  const load = typeof require === 'function' ? require : process.mainModule?.require.bind(process.mainModule);
+  if (!load || !process.versions?.electron) return false;
+  try { globalThis[key]?.uninstall?.(); } catch {}
+  globalThis[key] = installNativeUi(load('electron'), dictionary, installMenus, installDialogs);
+  return true;
+}
+
+function createWindowsBackendManager({ appPath, onChange, nativeUiDictionary = {}, env = process.env, home = homedir() }) {
   let disposed = false, error = null, pending = Promise.resolve();
+  let dictionary = nativeUiDictionary;
+  let inspectorClient = null, inspectorPid = null;
   const getStatus = () => ({
     nativeChineseTitles: false,
     contextOverridesEnabled: false,
     targetTokens: null,
     active: false,
-    nativeReady: false,
+    nativeReady: Boolean(inspectorClient?.connected),
     mainOverrides: false,
     error,
     mainMessage: '',
@@ -96,19 +111,125 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
     }
     return getStatus();
   }
-  async function isRunning() {
+  async function findGuiProcessPid() {
     const { stdout } = await exec('tasklist.exe', ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq Antigravity.exe'],
       { timeout: 5000, windowsHide: true, maxBuffer: 1024 * 1024 });
-    if (!stdout.split(/\r?\n/).some(line => /^"Antigravity\.exe",/i.test(line.trim()))) return false;
+    if (!stdout.split(/\r?\n/).some(line => /^"Antigravity\.exe",/i.test(line.trim()))) return null;
     try {
-      const checkCmd = '$procs = @(Get-CimInstance Win32_Process -Filter "Name=\'Antigravity.exe\'" -ErrorAction SilentlyContinue); if ($procs.Count -eq 0) { Write-Output "NONE"; exit 0 }; $gui = $procs | Where-Object { $c = $_.CommandLine; -not [string]::IsNullOrWhiteSpace($c) -and $c -notmatch "sidecar_sdk" -and $c -notmatch "--type=" } | Select-Object -First 1; if ($gui) { Write-Output "GUI" } else { Write-Output "NON_GUI" }';
+      const checkCmd = '$procs = @(Get-CimInstance Win32_Process -Filter "Name=\'Antigravity.exe\'" -ErrorAction SilentlyContinue); if ($procs.Count -eq 0) { Write-Output "NONE"; exit 0 }; $gui = $procs | Where-Object { $c = $_.CommandLine; -not [string]::IsNullOrWhiteSpace($c) -and $c -notmatch "sidecar_sdk" -and $c -notmatch "--type=" } | Select-Object -First 1; if ($gui) { Write-Output $gui.ProcessId } else { Write-Output "NON_GUI" }';
       const { stdout: psOut } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', checkCmd],
         { timeout: 5000, windowsHide: true, maxBuffer: 256 * 1024 });
       const marker = psOut.trim().toUpperCase();
-      if (marker === 'GUI') return true;
-      if (marker === 'NON_GUI' || marker === 'NONE') return false;
+      if (/^\d+$/.test(marker)) return Number(marker);
+      if (marker === 'GUI') return -1;
+      if (marker === 'NON_GUI' || marker === 'NONE') return null;
     } catch { /* Fall back to tasklist result when CIM is unavailable. */ }
-    return true;
+    return -1;
+  }
+  async function isRunning() {
+    return (await findGuiProcessPid()) !== null;
+  }
+  async function findListeningPorts(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return [];
+    try {
+      const { stdout } = await exec('netstat.exe', ['-ano', '-p', 'TCP'],
+        { timeout: 5000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+      const ports = new Set();
+      const targetPid = String(pid);
+      for (const line of stdout.split(/\r?\n/)) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 5 || parts[3] !== 'LISTENING' || parts[4] !== targetPid) continue;
+        const match = /^127\.0\.0\.1:(\d+)$/.exec(parts[1]);
+        const port = match && Number(match[1]);
+        if (port > 0 && port <= 65535) ports.add(port);
+      }
+      return [...ports];
+    } catch {
+      return [];
+    }
+  }
+  async function probeNodeInspector(port) {
+    if (typeof fetch !== 'function') return null;
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(500),
+        redirect: 'error',
+      });
+      if (!response.ok) { await response.body?.cancel(); return null; }
+      const targets = await response.json();
+      if (!Array.isArray(targets)) return null;
+      for (const target of targets) {
+        if (target.type !== 'node' || typeof target.webSocketDebuggerUrl !== 'string') continue;
+        let url;
+        try { url = new URL(target.webSocketDebuggerUrl); } catch { continue; }
+        if (url.protocol === 'ws:' && url.hostname === '127.0.0.1' && url.port === String(port) &&
+            !url.username && !url.password && !url.search && !url.hash && /^\/[a-zA-Z0-9-]+$/.test(url.pathname)) {
+          return url.href;
+        }
+      }
+    } catch {}
+    return null;
+  }
+  async function evaluateMain(client, expression) {
+    const result = await client.call('Runtime.evaluate', { expression, returnByValue: true });
+    if (result.exceptionDetails) throw new Error('Windows main-process native UI evaluation failed');
+    return result.result?.value;
+  }
+  async function ensureNativeUiConnected({ pidHint = null, waitMs = 0 } = {}) {
+    if (disposed || typeof CdpClient !== 'function') return false;
+    if (inspectorClient?.connected) return true;
+    const deadline = Date.now() + waitMs;
+    while (!disposed) {
+      const pid = pidHint && pidHint > 0 ? pidHint : await findGuiProcessPid().catch(() => null);
+      if (Number.isInteger(pid) && pid > 0) {
+        for (const port of await findListeningPorts(pid)) {
+          const url = await probeNodeInspector(port);
+          if (!url) continue;
+          let client;
+          try {
+            client = await CdpClient.connect(url, 5000);
+            await client.call('Runtime.enable');
+            const remotePid = await evaluateMain(client, 'process.pid');
+            if (remotePid !== pid) { client.close(); continue; }
+            const expr = `(${installWindowsNativeUiInMain.toString()})(${JSON.stringify(windowsNativeUiKey)},${JSON.stringify(dictionary)},${installDesktopNativeUi.toString()},${installDesktopNativeMenus.toString()},${installDesktopNativeDialogs.toString()})`;
+            const installed = await evaluateMain(client, expr);
+            if (!installed) { client.close(); return false; }
+            inspectorClient = client;
+            inspectorPid = pid;
+            client.on('close', () => {
+              if (inspectorClient === client) {
+                inspectorClient = null;
+                inspectorPid = null;
+                publish();
+              }
+            });
+            publish();
+            return true;
+          } catch {
+            client?.close();
+          }
+        }
+      }
+      if (Date.now() >= deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    return false;
+  }
+  async function syncNativeUi(nextDictionary) {
+    if (nextDictionary) dictionary = nextDictionary;
+    if (disposed) return getStatus();
+    if (inspectorClient?.connected) {
+      try {
+        await evaluateMain(inspectorClient, `globalThis[${JSON.stringify(windowsNativeUiKey)}]?.refresh?.(${JSON.stringify(dictionary)})`);
+        return getStatus();
+      } catch {
+        inspectorClient.close();
+        inspectorClient = null;
+        inspectorPid = null;
+      }
+    }
+    await ensureNativeUiConnected();
+    return getStatus();
   }
   async function focusExistingWindow() {
     try {
@@ -126,13 +247,17 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
     pending = result.catch(() => {});
     return result;
   }
-  const ready = Promise.resolve(publish({ error: null }));
+  const ready = serial(async () => {
+    publish({ error: null });
+    await ensureNativeUiConnected();
+    return getStatus();
+  });
   return {
     ready,
     getStatus,
     mainSettingsChanged: () => serial(async () => getStatus()),
-    refresh: () => serial(async () => getStatus()),
-    refreshNativeUi: () => serial(async () => getStatus()),
+    refresh: () => serial(async () => syncNativeUi()),
+    refreshNativeUi: next => serial(async () => syncNativeUi(next)),
     setLimit: () => serial(async () => getStatus()),
     launch() {
       return serial(async () => {
@@ -140,6 +265,7 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
         try {
           if (await isRunning()) {
             await focusExistingWindow();
+            await ensureNativeUiConnected();
             publish({ error: null });
             return { launched: false, message: fallbackTitleMessage };
           }
@@ -147,7 +273,7 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
           const cleanEnv = { ...env };
           delete cleanEnv.ELECTRON_RUN_AS_NODE;
           delete cleanEnv.ELECTRON_NO_ATTACH_CONSOLE;
-          await new Promise((yes, no) => {
+          const spawnedPid = await new Promise((yes, no) => {
             const child = spawn(executable, desktopDebugArgs, {
               detached: true,
               stdio: 'ignore',
@@ -157,11 +283,13 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
             });
             child.once('error', no);
             child.once('spawn', () => {
+              const pid = child.pid ?? null;
               child.unref();
-              yes();
+              yes(pid);
             });
           });
           publish({ error: null });
+          void serial(() => ensureNativeUiConnected({ pidHint: spawnedPid, waitMs: 10000 }));
           return { launched: true, message: '' };
         } catch (failure) {
           publish({ error: failure.message });
@@ -171,7 +299,14 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
     },
     dispose() {
       disposed = true;
-      return Promise.resolve(getStatus());
+      const client = inspectorClient;
+      inspectorClient = null;
+      inspectorPid = null;
+      if (!client?.connected) return Promise.resolve(getStatus());
+      return evaluateMain(client, `(() => { globalThis[${JSON.stringify(windowsNativeUiKey)}]?.uninstall?.(); delete globalThis[${JSON.stringify(windowsNativeUiKey)}]; })()`)
+        .catch(() => {})
+        .finally(() => client.close())
+        .then(() => getStatus());
     },
   };
 }
@@ -180,7 +315,7 @@ function createWindowsBackendManager({ appPath, onChange, env = process.env, hom
 export function createBackendManager({ stateDir, runtimeDir, appPath = '/Applications/Antigravity.app', appStoragePath, onChange,
   contextOverridesEnabled = CONTEXT_OVERRIDES_ENABLED, nativeUiDictionary = {}, platform = process.platform, env = process.env, home = homedir() }) {
   if (platform === 'win32') {
-    return createWindowsBackendManager({ appPath, onChange, env, home });
+    return createWindowsBackendManager({ appPath, onChange, nativeUiDictionary, env, home });
   }
   const directory = resolve(stateDir);
   const settingsPath = join(directory, 'backend-context.json');

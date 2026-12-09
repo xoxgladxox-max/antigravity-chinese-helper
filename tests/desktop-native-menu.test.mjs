@@ -11,10 +11,12 @@ test('native menus localize display without changing action labels, state or unr
       this.commandsMap = Object.fromEntries(items.map((item, index) => [index, item]));
     }
     _getLabelForCommandId(id) { return this.commandsMap[id]?.label ?? ''; }
+    popup() { popped.push(this); }
     static getApplicationMenu() { return application; }
     static setApplicationMenu(menu) { application = menu; applied.push(menu); }
   }
   const applied = [];
+  const popped = [];
   const selected = [];
   const actions = {
     'Check for Updates':() => selected.push('check'),
@@ -45,7 +47,19 @@ test('native menus localize display without changing action labels, state or unr
     'desktop-native:menu:{count} agents running':'{count} 个智能体正在运行',
     'desktop-native:menu:computer-status:Needs confirmation':'等待确认',
     'desktop-native:menu:Review in Hub':'在主窗口中查看',
+    'desktop-native:menu:Copy':'复制',
+    'Pin':'置顶',
+    'Move to group':'移动到分组',
+    'Work':'工作',
   };
+  const contextSubmenu = new Menu([
+    {id:'group-work', type:'checkbox', label:'Work'},
+    {id:'move-pin', label:'Pin'},
+  ]);
+  const contextMenu = new Menu([
+    {id:'copy', label:'Copy'},
+    {id:'move', label:'Move to group', submenu:contextSubmenu},
+  ]);
   // The inspector receives the functions' source and no module bindings.
   const installUi = vm.runInNewContext(`(${installDesktopNativeUi})`);
   const installMenus = vm.runInNewContext(`(${installDesktopNativeMenus})`);
@@ -68,6 +82,12 @@ test('native menus localize display without changing action labels, state or unr
   assert.equal(tray._getLabelForCommandId(1), 'Case file — TextEdit · 等待确认');
   assert.equal(trayGroup._getLabelForCommandId(0), '在主窗口中查看');
   assert.equal(count.enabled, false);
+  contextMenu.popup();
+  assert.deepEqual(popped, [contextMenu]);
+  assert.equal(contextMenu._getLabelForCommandId(0), '复制');
+  assert.equal(contextMenu._getLabelForCommandId(1), '移动到分组');
+  assert.equal(contextSubmenu._getLabelForCommandId(0), 'Work');
+  assert.equal(contextSubmenu._getLabelForCommandId(1), '置顶');
   ui.refresh({...dictionary, 'desktop-native:menu:Restart to Update':'重启安装更新'});
   assert.equal(appSection._getLabelForCommandId(0), '重启安装更新');
   ui.uninstall();

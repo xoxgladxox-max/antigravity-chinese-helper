@@ -240,7 +240,7 @@ async function loadBundle() {
     globalThis.${helperKey} = (${swarmSource.trim().replace(/;\s*$/, '')})(${JSON.stringify(dictionary)});
   })()`;
   const auxiliaryDictionary = Object.fromEntries(Object.entries(dictionary.strings || dictionary).filter(([key]) => key.startsWith('aux-ui:')));
-  const nativeUiDictionary = Object.fromEntries(Object.entries(dictionary.strings || dictionary).filter(([key]) => key.startsWith('desktop-native:')));
+  const nativeUiDictionary = Object.fromEntries(Object.entries(dictionary.strings || dictionary).filter(([key]) => !key.startsWith('aux-ui:')));
   const auxiliaryExpression = `(() => {
     const kind = ${auxiliaryIdentity};
     if (!kind || !document.body || globalThis.${helperKey}) return;

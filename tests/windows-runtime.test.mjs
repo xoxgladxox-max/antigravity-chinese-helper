@@ -148,7 +148,7 @@ test('Windows backend manager reports fallback Chinese title mode, launches with
     const firstLaunch = await manager.launch();
     assert.deepEqual({ ...firstLaunch }, { launched: true, message: '' });
     assert.equal(spawned.length, 1);
-    assert.deepEqual([...spawned[0].args], ['--remote-debugging-port=0']);
+    assert.deepEqual([...spawned[0].args], ['--remote-debugging-port=0', '--inspect=127.0.0.1:0']);
     assert.equal(spawned[0].options.detached, true);
     assert.equal(spawned[0].options.env.ELECTRON_RUN_AS_NODE, undefined);
 
