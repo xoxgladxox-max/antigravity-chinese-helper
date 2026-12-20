@@ -184,3 +184,12 @@ test('an invalid dictionary leaves both the current helper and navigation script
   assert.deepEqual([...f.scripts.entries()], [script]);
   assert.equal(f.current.uninstalls, 0);
 });
+
+test('an http://127.0.0.1 main window installs or keeps the helper just like https', async () => {
+  const f = await fixture(current => { current.location.protocol = 'http:'; });
+  assert.ok(f.current.__antigravityChineseHelper, 'current http main window receives the helper');
+  const navigated = page();
+  navigated.location.protocol = 'http:';
+  vm.runInContext([...f.scripts.values()][0], navigated);
+  assert.ok(navigated.__antigravityChineseHelper, 'next http document receives the helper');
+});

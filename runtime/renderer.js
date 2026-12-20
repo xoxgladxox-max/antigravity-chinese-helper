@@ -1,6 +1,6 @@
 (function installAntigravityChinese(dictionary, runtimeOptions) {
   'use strict';
-  if (location.protocol !== 'https:' || location.hostname !== '127.0.0.1' || window.top !== window) return null;
+  if ((location.protocol !== 'https:' && location.protocol !== 'http:') || location.hostname !== '127.0.0.1' || window.top !== window) return null;
   if (typeof window.electronNative?.getZoomLevel !== 'function' || typeof window.nativeStorage?.getItems !== 'function') return null;
   // The persistent CDP script also runs before Chromium creates the document.
   // The runner retries at DOMContentLoaded; an empty document has no UI to translate.

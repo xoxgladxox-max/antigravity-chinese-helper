@@ -42,7 +42,7 @@ const requestedShutdownTimeoutMs = Number(process.env.ANTIGRAVITY_HELPER_SHUTDOW
 const shutdownTimeoutMs = Number.isFinite(requestedShutdownTimeoutMs) && requestedShutdownTimeoutMs > 0 ? requestedShutdownTimeoutMs : 8000;
 // Keep the returned script ID so shutdown can remove a registration in flight.
 const shutdownPreservedMethods = ['Page.addScriptToEvaluateOnNewDocument'];
-const knownApp = `location.protocol === 'https:' && location.hostname === '127.0.0.1' && globalThis.top === globalThis && typeof globalThis.electronNative?.getZoomLevel === 'function' && typeof globalThis.nativeStorage?.getItems === 'function'`;
+const knownApp = `(location.protocol === 'https:' || location.protocol === 'http:') && location.hostname === '127.0.0.1' && globalThis.top === globalThis && typeof globalThis.electronNative?.getZoomLevel === 'function' && typeof globalThis.nativeStorage?.getItems === 'function'`;
 const swarmLocation = `location.protocol === 'plugin:' && /^swarm--swarm_board-\\d+$/.test(location.hostname) && location.pathname === '/'`;
 const knownSwarm = `(${swarmLocation}) && typeof globalThis.sidecar === 'object' && globalThis.sidecar !== null && Boolean(document.querySelector('[data-testid="swarm-loading"],[data-testid="swarm-board"],[data-testid="swarm-empty-state"]'))`;
 // Electron auxiliary windows embed their own HTML in a data URL. Match the
@@ -230,7 +230,7 @@ async function loadBundle() {
       if (created && typeof created === 'object') created.sourceHash = ${JSON.stringify(sourceHash)};
       globalThis.${helperKey} = created;
     };
-    if (location.protocol !== 'https:' || location.hostname !== '127.0.0.1' || globalThis.top !== globalThis) return;
+    if ((location.protocol !== 'https:' && location.protocol !== 'http:') || location.hostname !== '127.0.0.1' || globalThis.top !== globalThis) return;
     install();
     // Page.domContentEventFired retries after the native preload bridge is ready.
     // Keeping the retry in the runner lets --stop cancel it completely.
@@ -359,7 +359,7 @@ function targetKind(target) {
   try {
     const page = new URL(target.url);
     if (['page', 'other', 'webview'].includes(target.type) && page.protocol === 'data:' && auxiliaryPageKind(target.url)) return 'auxiliary';
-    if (['page', 'other', 'webview'].includes(target.type) && page.protocol === 'https:' && page.hostname === '127.0.0.1') return 'app';
+    if (['page', 'other', 'webview'].includes(target.type) && (page.protocol === 'https:' || page.protocol === 'http:') && page.hostname === '127.0.0.1') return 'app';
     if (target.type === 'iframe' && page.protocol === 'plugin:' && /^swarm--swarm_board-\d+$/.test(page.hostname) && page.pathname === '/') return 'swarm';
   } catch { /* Ignore unrelated or invalid targets. */ }
   return null;
